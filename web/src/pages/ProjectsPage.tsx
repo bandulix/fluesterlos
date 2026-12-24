@@ -8,6 +8,7 @@ import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
 import { nextOpenTrade, pledgePresets } from "../lib/projectLogic";
 import { GuestHeader } from "../guest/GuestHeader";
+import { BrandFooter } from "../components/BrandFooter";
 import { useNow } from "../guest/useNow";
 import "../guest/guest.css";
 
@@ -133,6 +134,7 @@ export function ProjectsPage() {
             }}
           />
         )}
+        <BrandFooter variant="guest" />
       </div>
       {gewerk && (
         <div className="g-sheet-back" role="presentation" onClick={() => setOpenId(null)}>

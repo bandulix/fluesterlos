@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { brand } from "../brand";
 import { t } from "../i18n";
 import { SwitchConfirm } from "./SwitchConfirm";
 
@@ -86,6 +87,16 @@ export function GuestMenu({
               {t("menu.switch")}
             </button>
           )}
+          <a
+            role="menuitem"
+            className="g-menu-item"
+            href={brand.siteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setOpen(false)}
+          >
+            {t("menu.mainSite")} ↗
+          </a>
         </div>
       )}
     </div>

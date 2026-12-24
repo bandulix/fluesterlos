@@ -30,7 +30,7 @@ export function useGuestEventTitle(code: string | null) {
 
   useEffect(() => {
     const prev = document.title;
-    if (title) document.title = title;
+    if (title) document.title = `${title} — ${brand.name}`;
     return () => {
       document.title = prev;
     };
@@ -59,9 +59,9 @@ export function useGuestEventTitle(code: string | null) {
 export function buildGuestManifest(origin: string, code: string, title: string) {
   return {
     id: `${origin}/e/${code}`,
-    name: title,
+    name: `${title} — ${brand.name}`,
     short_name: title.slice(0, 24),
-    description: title,
+    description: `${title} · ${brand.name} (${brand.siteHost})`,
     start_url: `${origin}/e/${encodeURIComponent(code)}/bid`,
     scope: `${origin}/`,
     display: "standalone",
@@ -69,8 +69,8 @@ export function buildGuestManifest(origin: string, code: string, title: string) 
     background_color: brand.backgroundColor,
     icons: [
       {
-        src: `${origin}${brand.icon512}`,
-        sizes: `${brand.logoWidth}x${brand.logoHeight}`,
+        src: `${origin}${brand.icon192}`,
+        sizes: "192x192",
         type: "image/png",
         purpose: "any",
       },

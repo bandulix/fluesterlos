@@ -461,4 +461,11 @@ export const de = {
   "screen.project": "Projekt",
   "screen.projectProgress": "{percent} % finanziert",
   "screen.gewerke": "Gewerke",
+
+  "brand.official": "Offizielle Website der Thai.GER Supporters Bangkok",
+  "brand.tagline": "Scoring for Charity · seit 2010",
+  "brand.mission": "Wohltätigkeitsauktion & Fund-a-Need zugunsten der Romklao Preschool des Mercy Centre in Khlong Toey.",
+  "brand.visitSite": "thaigersupporters.info besuchen",
+  "brand.homeAria": "Thai.GER Supporters Bangkok — offizielle Website (öffnet in einem neuen Tab)",
+  "menu.mainSite": "Thai.GER Supporters Website",
 } satisfies Record<StringKey, string>;

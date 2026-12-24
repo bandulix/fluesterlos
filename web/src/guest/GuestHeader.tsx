@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
 import { formatRemaining, EventStatus } from "../lib/bidLogic";
 import { formatTimeInZone } from "../lib/time";
@@ -73,9 +74,23 @@ export function GuestHeader(props: {
   return (
     <header className="g-header" ref={headerRef}>
       <div className="g-header-main">
-        <BrandMark />
+        <a
+          href={brand.siteUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="g-header-brand"
+          aria-label={t("brand.homeAria")}
+        >
+          <BrandMark />
+        </a>
         <HeaderTitle title={title} />
         {right}
+      </div>
+      <div className="g-header-org">
+        <span>{brand.name}</span>
+        <a href={brand.siteUrl} target="_blank" rel="noopener noreferrer">
+          {brand.siteHost} ↗
+        </a>
       </div>
       <div className="g-header-tools">
         <LangSwitch />

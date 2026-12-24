@@ -16,7 +16,7 @@ export function isAppNavigation({ request, url }: { request: { mode: string }; u
  * Bumping this renames the precache, so `cleanupOutdatedCaches` drops every older precache
  * (including the pre-round-3 "workbox-precache-…" one that served a stale index.html cache-first).
  */
-export const CACHE_ID = "fluesterlos-v5";
+export const CACHE_ID = "fluesterlos-v6";
 /** How long a navigation waits for the network before falling back to the cached app shell. */
 export const NAVIGATION_TIMEOUT_SECONDS = 4;
 
@@ -28,14 +28,16 @@ export const pwaOptions: Partial<VitePWAOptions> = {
     "favicon.svg",
     "icon-192.png",
     "icon-512.png",
+    brand.icon32.replace(/^\//, ""),
+    brand.icon180.replace(/^\//, ""),
     brand.icon192.replace(/^\//, ""),
-    brand.icon512.replace(/^\//, ""),
+    brand.markSrc.replace(/^\//, ""),
   ],
   manifest: {
     id: "/",
-    name: "FlüsterLos",
-    short_name: "FlüsterLos",
-    description: "Open-source silent auction",
+    name: `${brand.name} — Auction`,
+    short_name: brand.shortName,
+    description: `Official charity silent auction and Fund-a-Need of ${brand.name}`,
     theme_color: brand.themeColor,
     background_color: brand.backgroundColor,
     display: "standalone",
@@ -43,7 +45,13 @@ export const pwaOptions: Partial<VitePWAOptions> = {
     scope: "/",
     icons: [
       {
-        src: brand.icon512,
+        src: brand.icon192,
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: brand.markSrc,
         sizes: `${brand.logoWidth}x${brand.logoHeight}`,
         type: "image/png",
         purpose: "any",

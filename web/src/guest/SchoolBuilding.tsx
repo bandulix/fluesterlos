@@ -76,23 +76,23 @@ export function SchoolBuilding({
     <figure className={`school-building is-${variant}`}>
       <div className="house-card">
         <svg className="house-iso" viewBox="30 70 430 340" role="img" aria-hidden="true">
-          <rect width="640" height="420" fill="#1c191a" />
+          <rect width="640" height="420" fill="#141414" />
           <Mesh quad={slopeBack} progress={roof} fill="#c45c12" />
           <Mesh quad={side} progress={shell} fill="#e7d3b0" />
           <Mesh pts={gable} progress={shell} fill="#f3e6d0" />
           <Mesh quad={annexSide} progress={wash} fill="#d5e0e4" />
           <Mesh quad={annexFront} progress={wash} fill="#f4f7f8" />
-          <Mesh quad={annexRoof} progress={wash} fill="#b52a2e" />
-          <Mesh quad={front} progress={shell} fill="#f7f1e6" />
-          <Mesh quad={slopeFront} progress={roof} fill="#f6911f" />
+          <Mesh quad={annexRoof} progress={wash} fill="#d72228" />
+          <Mesh quad={front} progress={shell} fill="#faf8f5" />
+          <Mesh quad={slopeFront} progress={roof} fill="#f7a410" />
           {[0, 1, 2].map((i) => (
             <Pane key={`s${i}`} quad={sidePane(i)} progress={windows} fill="#9ec3d6" />
           ))}
           {[0, 1, 2, 3].map((i) => (
             <Pane key={`f${i}`} quad={frontPane(i)} progress={windows} fill="#c5e4f2" desk={furniture} />
           ))}
-          <Mesh quad={[[84, 188, 2], [116, 188, 2], [116, 248, 2], [84, 248, 2]]} progress={shell} fill="#b52a2e" grid={2} />
-          <Mesh quad={[[150, 18, 48], [172, 18, 48], [172, 42, 48], [150, 42, 48]]} progress={roof} fill="#b52a2e" grid={2} />
+          <Mesh quad={[[84, 188, 2], [116, 188, 2], [116, 248, 2], [84, 248, 2]]} progress={shell} fill="#d72228" grid={2} />
+          <Mesh quad={[[150, 18, 48], [172, 18, 48], [172, 42, 48], [150, 42, 48]]} progress={roof} fill="#d72228" grid={2} />
           {[0, 1, 2, 3, 4].map((i) => (
             <Lamp key={i} i={i} on={power} />
           ))}
@@ -144,7 +144,7 @@ function Mesh({ quad, pts, progress, fill, grid = 4 }: { quad?: Quad; pts?: Pt[]
   return (
     <g className={progress >= 1 ? "is-full" : undefined}>
       {solid && <polygon points={poly(solid)} fill={fill} />}
-      <polygon points={poly(shape)} fill="none" stroke="#f6911f" strokeWidth="1.35" />
+      <polygon points={poly(shape)} fill="none" stroke="#f7a410" strokeWidth="1.35" />
       {quad && <Lattice quad={quad} lines={grid} fade={progress} />}
     </g>
   );
@@ -178,9 +178,9 @@ function Pane({ quad, progress, fill, desk = 0 }: { quad: Quad; progress: number
   const sill: Quad = [mix(a, d, 0.72), mix(b, c, 0.72), mix(b, c, 0.9), mix(a, d, 0.9)];
   return (
     <g>
-      <polygon points={poly(quad)} fill="none" stroke="#f6911f" strokeWidth="1.2" />
+      <polygon points={poly(quad)} fill="none" stroke="#f7a410" strokeWidth="1.2" />
       {glass && <polygon points={poly(glass)} fill={fill} />}
-      {desk > 0 && <Mesh quad={sill} progress={desk} fill="#f6911f" grid={1} />}
+      {desk > 0 && <Mesh quad={sill} progress={desk} fill="#f7a410" grid={1} />}
     </g>
   );
 }
@@ -189,9 +189,9 @@ function Lamp({ i, on }: { i: number; on: number }) {
   const [x, y] = iso(28 + i * 36, 100, -10);
   return (
     <g>
-      <circle cx={x} cy={y} r="4.5" fill="none" stroke="#f6911f" strokeWidth="1.1" />
+      <circle cx={x} cy={y} r="4.5" fill="none" stroke="#f7a410" strokeWidth="1.1" />
       <circle cx={x} cy={y} r="3.2" fill="#fff1c9" opacity={on} />
-      <circle cx={x} cy={y} r="9" fill="#f6911f" opacity={on * 0.45} />
+      <circle cx={x} cy={y} r="9" fill="#f7a410" opacity={on * 0.45} />
     </g>
   );
 }

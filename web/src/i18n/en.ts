@@ -464,6 +464,14 @@ export const en = {
   "screen.project": "Project",
   "screen.projectProgress": "{percent}% funded",
   "screen.gewerke": "Trades",
+
+  // Official Thai.GER Supporters Bangkok branding
+  "brand.official": "Official site of Thai.GER Supporters Bangkok",
+  "brand.tagline": "Scoring for Charity · since 2010",
+  "brand.mission": "Charity auction & Fund-a-Need supporting Mercy Centre’s Romklao Preschool in Khlong Toey.",
+  "brand.visitSite": "Visit thaigersupporters.info",
+  "brand.homeAria": "Thai.GER Supporters Bangkok — official website (opens in a new tab)",
+  "menu.mainSite": "Thai.GER Supporters website",
 } as const;
 
 export type StringKey = keyof typeof en;

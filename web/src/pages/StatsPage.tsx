@@ -3,7 +3,9 @@ import { Link, useParams } from "react-router-dom";
 import { formatAmount, parseCurrency } from "../lib/money";
 import { raisedSplit } from "../lib/pledgeLogic";
 import { useLive } from "../lib/useLive";
+import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
+import { BrandFooter } from "../components/BrandFooter";
 import { Countdown } from "../components/Countdown";
 import { plural, t } from "../i18n";
 import { LangSwitch } from "../guest/LangSwitch";
@@ -34,11 +36,25 @@ export function StatsPage() {
   return (
     <section className={`stack stats-page${flash ? " bid-flash" : ""}`}>
       <div className="card">
-        <LangSwitch />
         <div className="stats-brand">
-          <BrandMark />
+          <a
+            href={brand.siteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="g-header-brand"
+            aria-label={t("brand.homeAria")}
+          >
+            <BrandMark />
+          </a>
           <h1>{live.event.title}</h1>
+          <div className="g-header-org">
+            <span>{brand.name}</span>
+            <a href={brand.siteUrl} target="_blank" rel="noopener noreferrer">
+              {brand.siteHost} ↗
+            </a>
+          </div>
         </div>
+        <LangSwitch />
         <Countdown
           variant="tiles"
           startsAt={live.event.startsAt}
@@ -106,6 +122,7 @@ export function StatsPage() {
           ))}
         </ul>
       </div>
+      <BrandFooter variant="guest" />
     </section>
   );
 }

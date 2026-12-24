@@ -9,7 +9,9 @@ import { listTitles } from "../lib/listTitles";
 import { formatInZone } from "../lib/time";
 import { t } from "../i18n";
 import { LangSwitch } from "../guest/LangSwitch";
+import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
+import { BrandFooter } from "../components/BrandFooter";
 import { Toast, ToastMessage } from "../components/Toast";
 import "../guest/guest.css";
 
@@ -282,8 +284,22 @@ export function InvoicePage() {
           <Link to={`/e/${code}/bid`} className="g-back" aria-label={t("inv.back")}>
             ‹
           </Link>
-          <BrandMark />
+          <a
+            href={brand.siteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="g-header-brand"
+            aria-label={t("brand.homeAria")}
+          >
+            <BrandMark />
+          </a>
           <h1 className="g-title">{data.event.title}</h1>
+        </div>
+        <div className="g-header-org">
+          <span>{brand.name}</span>
+          <a href={brand.siteUrl} target="_blank" rel="noopener noreferrer">
+            {brand.siteHost} ↗
+          </a>
         </div>
         <LangSwitch />
       </header>
@@ -465,6 +481,7 @@ export function InvoicePage() {
           </>
         )}
         {error && <p className="g-error" role="alert">{error}</p>}
+        <BrandFooter variant="guest" />
       </div>
       {inv && !paid && (
         <a className="g-pay-sticky" href="#pay">{t("inv.payCta", { amount: fmt(inv.total) })}</a>

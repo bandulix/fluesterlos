@@ -13,6 +13,7 @@ import { DEFAULT_EVENT_TZ } from "../lib/time";
 import { AuctionClock } from "../components/AuctionClock";
 import { PaddleStage } from "../components/PaddleStage";
 import { roomMain } from "../lib/paddleLogic";
+import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
 import { SponsorBadge } from "../components/SponsorBadge";
 import { isFixedPrice } from "../lib/bidLogic";
@@ -567,11 +568,12 @@ export function EngagerPage() {
             </p>
           </div>
         </div>
-        {joinUrl && (
-          <p className="engager-bar-meta">
-            <JoinAt mode={screenLang} where={shortJoin(joinUrl)} />
-          </p>
-        )}
+        <div className="engager-bar-meta">
+          {joinUrl && <JoinAt mode={screenLang} where={shortJoin(joinUrl)} />}
+          <span className="engager-bar-site">
+            {brand.name} · {brand.siteHost}
+          </span>
+        </div>
       </header>
       <div className="engager-stage">
       {closed ? (

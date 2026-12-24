@@ -170,15 +170,15 @@
   margin: 0;
   flex: 1 1 auto; min-width: 0;
   display: flex; align-items: baseline; gap: 0.18em;
-  font-family: "Barlow Condensed", "Oswald", sans-serif;
-  font-weight: 800; font-style: italic;
-  font-size: clamp(22px, 6.2vw, 28px);
-  letter-spacing: 0.01em; line-height: 0.9;
-  text-transform: uppercase; color: #231f20;
+  font-family: var(--font-display, "Anton", sans-serif);
+  font-weight: 400; font-style: normal;
+  font-size: clamp(20px, 5.6vw, 27px);
+  letter-spacing: 0.015em; line-height: 0.96;
+  text-transform: uppercase; color: var(--ink, #141414);
   white-space: nowrap; overflow: hidden;
-  padding-block: 0.08em; padding-inline: 0.02em 0.16em;
+  padding-block: 0.06em; padding-inline: 0.02em 0.1em;
 }
-.g-title-last { color: #b52a2e; }
+.g-title-last { color: var(--brand-red, #d72228); }
 .g-back {
   display: inline-flex; align-items: center; justify-content: center;
   width: 44px; height: 44px; margin-left: -8px;
@@ -271,11 +271,11 @@
 }
 .g-chips-wrap.is-left::before {
   left: 0; opacity: 1;
-  background: linear-gradient(to right, var(--bg, #231f20), transparent);
+  background: linear-gradient(to right, var(--bg, #141414), transparent);
 }
 .g-chips-wrap.is-right::after {
   right: 0; opacity: 1;
-  background: linear-gradient(to left, var(--bg, #231f20) 10%, transparent);
+  background: linear-gradient(to left, var(--bg, #141414) 10%, transparent);
 }
 .g-chips-wrap.is-right .g-chips {
   -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 36px), transparent);
@@ -665,7 +665,7 @@
 }
 .g-ring span { position: relative; font-size: 0.62rem; font-weight: 700; color: #e7e2d6; font-variant-numeric: tabular-nums; }
 .g-ring.is-quiet .g-ring-value { stroke: color-mix(in srgb, #fff 42%, transparent); }
-.g-ring.is-urgent { background: #b52a2e; }
+.g-ring.is-urgent { background: var(--brand-red, #d72228); }
 .g-ring.is-urgent .g-ring-track { stroke: color-mix(in srgb, #fff 35%, transparent); }
 .g-ring.is-urgent .g-ring-value { stroke: #fff; }
 .g-ring.is-urgent span { color: #fff; }
@@ -740,7 +740,7 @@
 }
 .g-progress > i {
   position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px;
-  background: color-mix(in srgb, var(--ink, #231f20) 70%, transparent); pointer-events: none;
+  background: color-mix(in srgb, var(--ink, #141414) 70%, transparent); pointer-events: none;
 }
 .g-progress > span {
   display: block; height: 100%; border-radius: inherit;
@@ -936,7 +936,7 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
 .g-roof {
   width: 72%; height: 0; margin: 0 auto 2px;
   border-left: 28px solid transparent; border-right: 28px solid transparent;
-  border-bottom: 28px solid #f6911f;
+  border-bottom: 28px solid var(--accent, #f7a410);
 }
 .g-floor {
   position: relative; overflow: hidden;
@@ -944,7 +944,7 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
   min-height: 44px; padding: 8px 10px; border-radius: 8px;
   background: var(--card-nested); font-weight: 700;
 }
-.g-floor > i { position: absolute; inset: 0 auto 0 0; background: rgba(246, 145, 31, 0.45); }
+.g-floor > i { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent, #f7a410) 45%, transparent); }
 .g-floor span, .g-floor strong { position: relative; }
 .g-gewerke { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .g-gewerke button {
@@ -956,7 +956,7 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
 .g-gewerk-name { display: flex; gap: 8px; align-items: center; font-weight: 800; }
 .g-gewerk-name em {
   font-style: normal; font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase;
-  color: #231f20; background: #f6911f; border-radius: 999px; padding: 2px 8px;
+  color: var(--ink, #141414); background: var(--accent, #f7a410); border-radius: 999px; padding: 2px 8px;
 }
 .g-gewerk-meta { display: block; margin-top: 6px; color: var(--muted); font-size: 0.9rem; }
 .g-project-link {
@@ -970,7 +970,7 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
   min-height: 48px; min-width: 48px; padding: 8px 12px; border-radius: 999px;
   border: 1px solid var(--accent); background: transparent; color: inherit; font: inherit; font-weight: 700;
 }
-.g-presets button.is-on { background: var(--accent); color: #231f20; }
+.g-presets button.is-on { background: var(--accent); color: var(--on-accent, #141414); }
 .g-sheet-actions {
   position: sticky; bottom: 0; display: grid; gap: 8px;
   padding: 10px 0 4px; background: var(--card, #10182a);
@@ -980,7 +980,7 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
 .g-pledge-dock {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
-  background: color-mix(in srgb, #231f20 92%, transparent);
+  background: color-mix(in srgb, var(--ink, #141414) 94%, transparent);
 }
 .g-pledge-dock .g-primary { margin-top: 0; }
 .g-partial { display: grid; gap: 6px; margin-top: 8px; }
@@ -1004,15 +1004,15 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
   color: var(--accent); font: inherit; font-weight: 700; cursor: pointer;
 }
 .g-watch { margin-top: 8px; }
-.g-watch.is-on { color: #f6911f; }
+.g-watch.is-on { color: var(--accent, #f7a410); }
 .g-item-media .g-watch-badge {
   position: absolute; right: 8px; bottom: 8px; z-index: 2;
   margin: 0; min-height: 44px; padding: 0 12px;
   border-radius: 999px;
-  background: #fff; color: #231f20;
+  background: #fff; color: var(--ink, #141414);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
-.g-item-media .g-watch-badge.is-on { color: #b52a2e; }
+.g-item-media .g-watch-badge.is-on { color: var(--brand-red, #d72228); }
 .g-max-open { display: inline-flex; align-items: center; margin-top: 6px; }
 .g-watch-nudge {
   margin: 8px 14px 0; padding: 10px 12px; border-radius: 12px;
@@ -1050,7 +1050,7 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
 .g-history strong { font-variant-numeric: tabular-nums; }
 .g-so-close {
   margin-top: 12px; padding: 12px; border-radius: 14px;
-  background: color-mix(in srgb, #f6911f 18%, transparent);
+  background: color-mix(in srgb, var(--accent, #f7a410) 18%, transparent);
   display: grid; gap: 8px;
 }
 .g-so-close p { margin: 0; font-weight: 800; }

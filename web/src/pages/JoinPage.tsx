@@ -3,7 +3,9 @@ import { useNavigate, useParams } from "react-router-dom";
 import { api, assetUrl, getGuestToken, GuestMe, LivePayload, setGuestToken } from "../lib/api";
 import { formatPhoneInput, phoneLooksComplete } from "../lib/phoneInput";
 import { clearPendingJoin, loadPendingJoin, savePendingJoin } from "../lib/pendingJoin";
+import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
+import { BrandFooter } from "../components/BrandFooter";
 import { formatInZone } from "../lib/time";
 import { plural, t } from "../i18n";
 import { LangSwitch } from "../guest/LangSwitch";
@@ -128,12 +130,29 @@ export function JoinPage() {
   }
 
   const hero = event?.items.find((it) => it.photoUrl)?.photoUrl;
+  const topBar = (
+    <header className="g-join-topbar">
+      <a
+        href={brand.siteUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="g-header-brand"
+        aria-label={t("brand.homeAria")}
+      >
+        <BrandMark />
+      </a>
+      <LangSwitch />
+    </header>
+  );
 
   if (notFound) {
     return (
       <section className="g-page g-join">
-        <LangSwitch />
-        <p className="g-error" role="alert">{t("join.notFound")}</p>
+        {topBar}
+        <div className="g-join-card">
+          <p className="g-error" role="alert">{t("join.notFound")}</p>
+        </div>
+        <BrandFooter variant="guest" />
       </section>
     );
   }
@@ -141,9 +160,9 @@ export function JoinPage() {
   if (step === "code") {
     return (
       <section className="g-page g-join">
+        {topBar}
         <div className="g-join-card is-code">
-          <LangSwitch />
-          <BrandMark kind="lockup" />
+          <p className="g-kicker">{brand.name}</p>
           <h1 className="g-join-title">{t("code.title")}</h1>
           <p className="g-join-text">
             {delivery?.via === "email" && delivery.email ? t("code.introEmail", { email: delivery.email }) : t("code.introDesk")}
@@ -172,6 +191,7 @@ export function JoinPage() {
             </button>
           </div>
         </div>
+        <BrandFooter variant="guest" />
       </section>
     );
   }
@@ -179,13 +199,14 @@ export function JoinPage() {
   const ready = phoneLooksComplete(phone);
   return (
     <section className="g-page g-join">
-      <div className="g-join-hero" aria-hidden="true">
-        {hero ? <img src={assetUrl(hero)} alt="" /> : null}
-      </div>
+      {topBar}
+      {hero ? (
+        <div className="g-join-hero" aria-hidden="true">
+          <img src={assetUrl(hero)} alt="" />
+        </div>
+      ) : null}
       <div className="g-join-card">
-        <LangSwitch />
-        <BrandMark kind="lockup" />
-        <p className="g-kicker">{t("join.kicker")}</p>
+        <p className="g-kicker">{brand.name} · {t("join.kicker")}</p>
         <h1 className="g-join-title">{event?.event.title ?? "\u00a0"}</h1>
         {event && (
           <div className="g-meta">
@@ -234,6 +255,7 @@ export function JoinPage() {
         <p className="g-muted g-small g-center">🔒 {t("join.privacy")}</p>
         <p className="g-muted g-small g-center">{t("join.payNote")}</p>
       </div>
+      <BrandFooter variant="guest" />
     </section>
   );
 }

@@ -22,6 +22,7 @@ import { formatTimeInZone } from "../lib/time";
 import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
 import { Toast, ToastMessage } from "../components/Toast";
+import { BrandFooter } from "../components/BrandFooter";
 import { GuestHeader } from "../guest/GuestHeader";
 import { ItemCard } from "../guest/ItemCard";
 import { FilterChips } from "../guest/FilterChips";
@@ -660,6 +661,8 @@ export function BidPage() {
               </button>
             </p>
           ))}
+
+        <BrandFooter variant="guest" />
       </div>
 
       {eventStatus !== "closed" && !showNudge && <InstallHint hasBid={hasBid} suppressed={outbidVisible || toast != null} />}

@@ -462,4 +462,11 @@ export const th = {
   "screen.project": "โครงการ",
   "screen.projectProgress": "ได้รับ {percent}%",
   "screen.gewerke": "งาน",
+
+  "brand.official": "เว็บไซต์อย่างเป็นทางการของ Thai.GER Supporters Bangkok",
+  "brand.tagline": "Scoring for Charity · ตั้งแต่ปี 2010",
+  "brand.mission": "การประมูลการกุศลและ Fund-a-Need เพื่อโรงเรียนอนุบาลร่มเกล้า Mercy Centre คลองเตย",
+  "brand.visitSite": "ไปที่ thaigersupporters.info",
+  "brand.homeAria": "Thai.GER Supporters Bangkok — เว็บไซต์อย่างเป็นทางการ (เปิดในแท็บใหม่)",
+  "menu.mainSite": "เว็บไซต์ Thai.GER Supporters",
 } satisfies Record<StringKey, string>;
