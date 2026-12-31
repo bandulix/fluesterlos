@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { createOpenEvent, freshApp, hostCookie, pool } from "./helpers.js";
+import { createOpenEvent, freshApp, hostCookie, mailbox, pool } from "./helpers.js";
 
 let app: FastifyInstance;
 let code: string;
@@ -28,85 +28,106 @@ function cookieFrom(res: { headers: Record<string, unknown> }, name: string): st
   return null;
 }
 
-function join(phone: string, cookie?: string) {
+function join(
+  payload: { firstName?: string; surname?: string; email?: string; phone?: string; name?: string },
+  cookie?: string,
+) {
   return app.inject({
     method: "POST",
     url: `/api/events/${code}/join`,
     headers: cookie ? { cookie } : {},
-    payload: { phone, name: "Anna" },
+    payload,
   });
 }
 
-describe("device marker: re-login on the same device", () => {
-  it("issues a long-lived httpOnly device cookie on join", async () => {
-    const res = await join("081-000-0001");
+const ANNA = { firstName: "Anna", surname: "Weber", email: "anna@example.org", phone: "081-000-0001" };
+const BEN = { firstName: "Ben", surname: "Keller", email: "ben@example.org" };
+
+describe("device marker and seamless email re-join", () => {
+  it("issues a long-lived httpOnly device cookie on join without sending any confirmation email", async () => {
+    const res = await join(ANNA);
     expect(res.statusCode).toBe(200);
+    expect(mailbox.sent).toHaveLength(0);
     const raw = String(res.headers["set-cookie"]);
     expect(raw).toMatch(/fl_device=[A-Za-z0-9_-]{32}/);
     expect(raw).toMatch(/fl_device=[^,]*HttpOnly/i);
     expect(raw).toMatch(/fl_device=[^,]*Max-Age=\d{7,}/i);
   });
 
-  it("after 'Not you? Log out', the same device re-joins with the same phone without a code", async () => {
-    const first = await join("081-000-0001");
+  it("after 'Not you? Log out', the same device re-joins with the same email seamlessly without a code", async () => {
+    const first = await join(ANNA);
     const device = cookieFrom(first, "fl_device")!;
     expect(device).toBeTruthy();
     const out = await app.inject({ method: "POST", url: `/api/events/${code}/logout`, headers: { cookie: device } });
     expect(out.statusCode).toBe(200);
     // Logout clears the guest session but keeps the device marker.
     expect(cookieFrom(out, "fl_device")).toBeNull();
-    const again = await join("081-000-0001", device);
+    const again = await join(ANNA, device);
     expect(again.statusCode).toBe(200);
     expect(again.json().guest.id).toBe(first.json().guest.id);
     expect(cookieFrom(again, "fl_guest")).toBeTruthy();
+    expect(mailbox.sent).toHaveLength(0);
   });
 
-  it("a different device (no / unknown marker) still needs a code", async () => {
-    await join("081-000-0001");
-    expect((await join("081-000-0001")).statusCode).toBe(202);
-    expect((await join("081-000-0001", "fl_device=" + "x".repeat(32))).statusCode).toBe(202);
+  it("a second device with the same email resumes the same guest session seamlessly (no 6-digit code gate)", async () => {
+    const first = await join(ANNA);
+    expect(first.statusCode).toBe(200);
+    const second = await join(ANNA);
+    expect(second.statusCode).toBe(200);
+    expect(second.json().guest.id).toBe(first.json().guest.id);
+    expect(second.json().guest.token).toBe(first.json().guest.token);
+    expect(cookieFrom(second, "fl_device")).toBeTruthy();
+    expect(cookieFrom(second, "fl_guest")).toBeTruthy();
+
+    const unknownDevice = await join(ANNA, "fl_device=" + "x".repeat(32));
+    expect(unknownDevice.statusCode).toBe(200);
+    expect(unknownDevice.json().guest.id).toBe(first.json().guest.id);
+    expect(mailbox.sent).toHaveLength(0);
   });
 
-  it("a device only becomes trusted after successful auth — a code request does not trust it", async () => {
-    await join("081-000-0001");
-    const other = await join("081-000-0001");
-    expect(other.statusCode).toBe(202);
-    const otherDevice = cookieFrom(other, "fl_device")!;
-    expect(otherDevice).toBeTruthy();
-    // Asking again from that device still needs the code (no impersonation by retrying).
-    expect((await join("081-000-0001", otherDevice)).statusCode).toBe(202);
+  it("rejects phone-only or incomplete joins without sending any email", async () => {
+    expect((await join({ phone: "081-000-0001" })).statusCode).toBe(400);
+    expect((await join({ firstName: "Anna", surname: "Weber" })).statusCode).toBe(400);
+    expect((await join({ firstName: "Anna", email: "anna@example.org" })).statusCode).toBe(400);
+    expect(mailbox.sent).toHaveLength(0);
   });
 
-  it("a trusted device is per guest: it does not unlock someone else's phone", async () => {
-    const anna = await join("081-000-0001");
+  it("joining with a different email on the same device creates a separate guest session", async () => {
+    const anna = await join(ANNA);
     const device = cookieFrom(anna, "fl_device")!;
-    await join("081-000-0002"); // Ben, on his own device
-    expect((await join("081-000-0002", device)).statusCode).toBe(202);
+    const ben = await join(BEN, device);
+    expect(ben.statusCode).toBe(200);
+    expect(ben.json().guest.id).not.toBe(anna.json().guest.id);
+    expect(ben.json().guest.email).toBe("ben@example.org");
+    expect(mailbox.sent).toHaveLength(0);
   });
 
   it("an already signed-in session gets its device remembered via /me", async () => {
-    const first = await join("081-000-0001");
+    const first = await join(ANNA);
     const token = first.json().guest.token as string;
     await pool.query("DELETE FROM guest_devices");
     const me = await app.inject({ method: "GET", url: `/api/events/${code}/me`, headers: { "x-guest-token": token } });
     expect(me.json().guest).toBeTruthy();
     const device = cookieFrom(me, "fl_device")!;
     expect(device).toBeTruthy();
-    expect((await join("081-000-0001", device)).statusCode).toBe(200);
+    const { rows } = await pool.query("SELECT guest_id FROM guest_devices WHERE guest_id = $1", [first.json().guest.id]);
+    expect(rows).toHaveLength(1);
+    expect((await join(ANNA, device)).statusCode).toBe(200);
   });
 });
 
-describe("name later (inline on the bid page)", () => {
-  it("guest joins with phone only, board shows a neutral Guest <n> until they add a name", async () => {
-    const res = await join("081-000-1234");
-    const guest = res.json().guest;
-    // join() sends name "Anna" — use a fresh phone without a name instead:
-    const anon = await app.inject({ method: "POST", url: `/api/events/${code}/join`, payload: { phone: "081-000-4321" } });
-    expect(anon.statusCode).toBe(200);
-    const g = anon.json().guest;
-    expect(g.name).toBe("Guest 2"); // second guest of this event; no phone digits
-    expect(g.nameSet).toBe(false);
-    expect(guest.nameSet).toBe(true);
+describe("board name updates (inline on the bid page)", () => {
+  it("guest joins with first name, surname, and email, then updates and resets their board name", async () => {
+    const res = await join(BEN);
+    expect(res.statusCode).toBe(200);
+    const g = res.json().guest;
+    expect(g).toMatchObject({
+      firstName: "Ben",
+      surname: "Keller",
+      displayName: "Ben Keller",
+      name: "Ben Keller",
+      nameSet: true,
+    });
 
     const put = await app.inject({
       method: "PUT",
@@ -115,9 +136,9 @@ describe("name later (inline on the bid page)", () => {
       payload: { name: "  Ben   K. " },
     });
     expect(put.statusCode).toBe(200);
-    expect(put.json().guest).toMatchObject({ name: "Ben K.", nameSet: true });
+    expect(put.json().guest).toMatchObject({ name: "Ben K.", displayName: "Ben K.", nameSet: true });
     const me = await app.inject({ method: "GET", url: `/api/events/${code}/me`, headers: { "x-guest-token": g.token } });
-    expect(me.json().guest).toMatchObject({ name: "Ben K.", nameSet: true });
+    expect(me.json().guest).toMatchObject({ name: "Ben K.", displayName: "Ben K.", nameSet: true });
 
     const reset = await app.inject({
       method: "PUT",
@@ -125,7 +146,8 @@ describe("name later (inline on the bid page)", () => {
       headers: { "x-guest-token": g.token },
       payload: { name: "" },
     });
-    expect(reset.json().guest).toMatchObject({ name: "Guest 2", nameSet: false });
+    expect(reset.statusCode).toBe(200);
+    expect(reset.json().guest).toMatchObject({ name: "Ben Keller", displayName: "Ben Keller", nameSet: true });
   });
 
   it("needs a guest session", async () => {

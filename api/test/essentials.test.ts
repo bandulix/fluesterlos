@@ -155,11 +155,15 @@ describe("payment desk", () => {
   it("no guest email: paid, but email status says so; guest is asked for an email on the invoice page", async () => {
     const { code, guest, invoice } = await wonEvent();
     const gi = (await app.inject({ method: "GET", url: `/api/events/${code}/invoice`, headers: { "x-guest-token": guest.token } })).json();
-    expect(gi.guest).toEqual({ email: null, needsEmail: true, hasPhysical: true });
+    expect(gi.guest).toEqual({ email: "guest-0810000001@example.org", needsEmail: false, hasPhysical: true });
     expect(gi.invoice.lines.map((l: { kind: string; sponsor: { name: string } }) => [l.kind, l.sponsor.name])).toEqual([
       ["voucher", "Grand Hotel"],
       ["physical", "Football Club"],
     ]);
+    // Legacy or host-added phone-only guest without an email on file:
+    await pool.query("UPDATE guests SET email = NULL WHERE id = $1", [guest.id]);
+    const giMissing = (await app.inject({ method: "GET", url: `/api/events/${code}/invoice`, headers: { "x-guest-token": guest.token } })).json();
+    expect(giMissing.guest).toEqual({ email: null, needsEmail: true, hasPhysical: true });
     const res = await confirm(invoice.id, { method: "cash" });
     expect(res.json()).toMatchObject({ emailStatus: "no_email" });
     expect(mailbox.sent).toHaveLength(0);
@@ -224,7 +228,15 @@ describe("handover", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().handedOverAt).toBeTruthy();
     const list = (await app.inject({ method: "GET", url: `/api/host/events/${code}/invoices`, headers: { cookie } })).json();
-    expect(list.summary).toEqual({ invoices: 1, paid: 1, totalAmount: 2000, paidAmount: 2000, items: 2, handedOver: 1 });
+    expect(list.summary).toEqual({
+      invoices: 1,
+      paid: 1,
+      slipsAwaitingReview: 0,
+      totalAmount: 2000,
+      paidAmount: 2000,
+      items: 2,
+      handedOver: 1,
+    });
     expect(list.invoices[0].paymentMethod).toBe("cash");
     const undo = await app.inject({ method: "POST", url, headers: { cookie }, payload: { handedOver: false } });
     expect(undo.json().handedOverAt).toBeNull();
@@ -275,7 +287,7 @@ describe("results export", () => {
     expect(lines).toHaveLength(4);
     // Phones: readable national format, no leading + and no visible apostrophe.
     expect(lines[1]).toMatch(/^"1","'=HYPERLINK\(""http:\/\/evil""\)","voucher","Grand Hotel","","Anna","081 000 0001","anna@example.org","1000","THB","yes","Cash","(\d{4}-\d\d-\d\d \d\d:\d\d)","yes","\d{4}-\d\d-\d\d \d\d:\d\d"$/);
-    expect(lines[2]).toMatch(/^"2","Jersey","physical","","","Ben","081 000 0002","","1500","THB","no","","","no",""$/);
+    expect(lines[2]).toMatch(/^"2","Jersey","physical","","","Ben","081 000 0002","guest-0810000002@example\.org","1500","THB","no","","","no",""$/);
     // Paid at is Bangkok wall time (UTC+7), not UTC.
     const paidAt = (await pool.query("SELECT paid_at FROM invoices WHERE status = 'paid'")).rows[0].paid_at as Date;
     const bkk = new Date(paidAt.getTime() + 7 * 3600_000).toISOString().slice(0, 16).replace("T", " ");

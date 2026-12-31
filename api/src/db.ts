@@ -143,7 +143,20 @@ export async function migrate() {
     ALTER TABLE guests ADD COLUMN IF NOT EXISTS display_name TEXT;
     ALTER TABLE guests DROP CONSTRAINT IF EXISTS guests_event_id_email_key;
     CREATE UNIQUE INDEX IF NOT EXISTS guests_event_phone_uq ON guests (event_id, phone) WHERE phone IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS guests_event_email_idx ON guests (event_id, lower(email));
+    DROP INDEX IF EXISTS guests_event_email_idx;
+    UPDATE guests g
+    SET email = NULL
+    FROM (
+      SELECT id,
+             row_number() OVER (
+               PARTITION BY event_id, lower(email)
+               ORDER BY claimed_at DESC NULLS LAST, created_at ASC, id ASC
+             ) AS rn
+      FROM guests
+      WHERE email IS NOT NULL
+    ) dup
+    WHERE g.id = dup.id AND dup.rn > 1;
+    CREATE UNIQUE INDEX IF NOT EXISTS guests_event_email_uq ON guests (event_id, lower(email)) WHERE email IS NOT NULL;
 
     -- Plain code kept only while pending so hosts can read it out at the help desk.
     ALTER TABLE guest_login_codes ADD COLUMN IF NOT EXISTS desk_code TEXT;

@@ -37,7 +37,7 @@ describe("bid undo (accidental-bid protection)", () => {
     const ok = await undo(b.token, bidId);
     expect(ok.statusCode).toBe(200);
     const item = ok.json().live.items[0];
-    expect(item).toMatchObject({ highBid: 1000, highBidder: "Guest 1", bidCount: 1 });
+    expect(item).toMatchObject({ highBid: 1000, highBidder: "Guest 0001", bidCount: 1 });
   });
 
   it("refuses once a newer bid sits on top, and after the grace window", async () => {

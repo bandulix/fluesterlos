@@ -101,9 +101,15 @@ describe("mandatory first name, surname, and email join validation", () => {
   });
 
   it("resolves (event_id, phone) uniqueness cleanly for same guest vs another guest vs pre-added phone-only guest", () => {
-    const anna = { id: "g-anna", email: "anna@example.org", phone: "+66812345678" };
-    const ben = { id: "g-ben", email: "ben@example.org", phone: null };
-    const preAdded = { id: "g-vip", email: null, phone: "+66899998888" };
+    const anna = { id: "g-anna", email: "anna@example.org", phone: "+66812345678", claimed_at: new Date("2026-01-01T00:00:00Z") };
+    const ben = { id: "g-ben", email: "ben@example.org", phone: null, claimed_at: new Date("2026-01-01T00:00:00Z") };
+    const preAdded = { id: "g-vip", email: null, phone: "+66899998888", claimed_at: null };
+    const claimedPhoneOnly = {
+      id: "g-legacy-claimed",
+      email: null,
+      phone: "+66899997777",
+      claimed_at: new Date("2026-01-01T00:00:00Z"),
+    };
 
     // Same guest re-joining with their own phone succeeds
     expect(resolveGuestJoinTarget(anna, anna)).toEqual({ ok: true, targetId: "g-anna" });
@@ -111,8 +117,13 @@ describe("mandatory first name, surname, and email join validation", () => {
     expect(resolveGuestJoinTarget(ben, undefined)).toEqual({ ok: true, targetId: "g-ben" });
     // Brand-new guest with unused phone succeeds
     expect(resolveGuestJoinTarget(undefined, undefined)).toEqual({ ok: true, targetId: null });
-    // Host pre-added phone-only guest (email: null) can be claimed cleanly
+    // Host pre-added unclaimed phone-only guest (email: null, claimed_at: null) can be claimed cleanly
     expect(resolveGuestJoinTarget(undefined, preAdded)).toEqual({ ok: true, targetId: "g-vip" });
+    // Already-claimed phone-only guest (email: null, claimed_at set) cannot be claimed by an unverified caller
+    expect(resolveGuestJoinTarget(undefined, claimedPhoneOnly)).toMatchObject({
+      ok: false,
+      statusCode: 409,
+    });
     // Existing guest attempting to take another guest's phone returns 409 conflict
     expect(resolveGuestJoinTarget(ben, anna)).toMatchObject({
       ok: false,

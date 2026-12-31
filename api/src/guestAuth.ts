@@ -27,6 +27,7 @@ export type GuestRow = {
 };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CODE_MAX_ATTEMPTS = 5;
 
 function httpError(statusCode: number, message: string, fields?: Record<string, string>) {
   return Object.assign(new Error(message), { statusCode, ...(fields ? { fields } : {}) });
@@ -37,7 +38,13 @@ function isPhoneUniqueViolation(err: unknown): boolean {
   return pg?.code === "23505" && pg?.constraint === "guests_event_phone_uq";
 }
 
+function isEmailUniqueViolation(err: unknown): boolean {
+  const pg = err as { code?: string; constraint?: string };
+  return pg?.code === "23505" && pg?.constraint === "guests_event_email_uq";
+}
+
 const PHONE_TAKEN_ERROR = "This mobile number is already registered to another guest";
+const EMAIL_TAKEN_ERROR = "This email address is already registered to another guest";
 
 export function tokenFromRequest(req: {
   headers: Record<string, unknown>;
@@ -164,6 +171,7 @@ export type GuestIdentitySummary = {
   id: string;
   email: string | null;
   phone: string | null;
+  claimed_at?: Date | string | null;
 };
 
 export type GuestJoinTargetResolution =
@@ -188,9 +196,9 @@ export function resolveGuestJoinTarget(
     }
     return { ok: false, statusCode: 409, error: PHONE_TAKEN_ERROR };
   }
-  // Allow claiming a host pre-added phone-only record (no email yet),
-  // but never overwrite another guest who already has a different email.
-  if (!phoneOwner.email) {
+  // Allow claiming a host pre-added, unclaimed phone-only record (no email and not yet claimed),
+  // but never overwrite another guest who already has a different email or has already claimed the record.
+  if (!phoneOwner.email && !phoneOwner.claimed_at) {
     return { ok: true, targetId: phoneOwner.id };
   }
   return { ok: false, statusCode: 409, error: PHONE_TAKEN_ERROR };
@@ -262,6 +270,9 @@ export async function upsertGuest(opts: {
       if (isPhoneUniqueViolation(err)) {
         throw httpError(409, PHONE_TAKEN_ERROR, { phone: PHONE_TAKEN_ERROR });
       }
+      if (isEmailUniqueViolation(err)) {
+        throw httpError(409, EMAIL_TAKEN_ERROR, { email: EMAIL_TAKEN_ERROR });
+      }
       throw err;
     }
   }
@@ -277,6 +288,9 @@ export async function upsertGuest(opts: {
   } catch (err) {
     if (isPhoneUniqueViolation(err)) {
       throw httpError(409, PHONE_TAKEN_ERROR, { phone: PHONE_TAKEN_ERROR });
+    }
+    if (isEmailUniqueViolation(err)) {
+      throw httpError(409, EMAIL_TAKEN_ERROR, { email: EMAIL_TAKEN_ERROR });
     }
     throw err;
   }
@@ -303,74 +317,98 @@ export async function joinGuest(opts: {
 
   const { firstName, surname, email, displayName, name, phone } = checked;
 
-  // Prefer matching existing guest on this event by email (or matching presented token).
-  let row: GuestRow | undefined;
-  if (opts.presentedToken) {
-    const byTok = await pool.query(
-      "SELECT * FROM guests WHERE token = $1 AND event_id = $2",
-      [opts.presentedToken, opts.eventId],
-    );
-    const tokRow = byTok.rows[0] as GuestRow | undefined;
-    if (tokRow && (!tokRow.email || tokRow.email.toLowerCase() === email)) {
-      row = tokRow;
-    }
-  }
-  if (!row) {
-    row = await findByEmail(opts.eventId, email);
-  }
-  const phoneOwner = phone ? await findByPhone(opts.eventId, phone) : undefined;
-  const resolved = resolveGuestJoinTarget(row, phoneOwner);
-  if (!resolved.ok) {
-    throw httpError(resolved.statusCode, resolved.error, { phone: resolved.error });
-  }
-  if (!row && phoneOwner && resolved.targetId === phoneOwner.id) {
-    row = phoneOwner;
-  }
-
-  if (row) {
-    const prevDisplay = (row.display_name ?? "").trim();
-    const isDefaultOrUnedited =
-      !row.name ||
-      row.name === defaultGuestName(row.guest_no) ||
-      (prevDisplay !== "" && row.name === prevDisplay) ||
-      Boolean(opts.name && opts.name.trim());
-    const nextName = isDefaultOrUnedited ? name : row.name;
-    try {
-      const upd = await pool.query(
-        `UPDATE guests SET
-           first_name = $2,
-           surname = $3,
-           display_name = $4,
-           name = $5,
-           email = $6,
-           phone = COALESCE($7, phone),
-           claimed_at = COALESCE(claimed_at, now())
-         WHERE id = $1 RETURNING *`,
-        [row.id, firstName, surname, displayName, nextName, email, phone],
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // Prefer matching existing guest on this event by email, or by presented token
+    // when it matches this email (or has no email yet and no other row owns this email).
+    const emailMatch = await findByEmail(opts.eventId, email);
+    let row: GuestRow | undefined = emailMatch;
+    if (!row && opts.presentedToken) {
+      const byTok = await pool.query(
+        "SELECT * FROM guests WHERE token = $1 AND event_id = $2",
+        [opts.presentedToken, opts.eventId],
       );
-      return { kind: "joined", guest: upd.rows[0] as GuestRow };
+      const tokRow = byTok.rows[0] as GuestRow | undefined;
+      if (tokRow && (!tokRow.email || tokRow.email.toLowerCase() === email)) {
+        row = tokRow;
+      }
+    }
+
+    const phoneOwner = phone ? await findByPhone(opts.eventId, phone) : undefined;
+    const resolved = resolveGuestJoinTarget(row, phoneOwner);
+    if (!resolved.ok) {
+      throw httpError(resolved.statusCode, resolved.error, { phone: resolved.error });
+    }
+    if (!row && phoneOwner && resolved.targetId === phoneOwner.id) {
+      row = phoneOwner;
+    }
+
+    if (row) {
+      const prevDisplay = (row.display_name ?? "").trim();
+      const isDefaultOrUnedited =
+        !row.name ||
+        row.name === defaultGuestName(row.guest_no) ||
+        (prevDisplay !== "" && row.name === prevDisplay) ||
+        Boolean(opts.name && opts.name.trim());
+      const nextName = isDefaultOrUnedited ? name : row.name;
+      try {
+        const upd = await pool.query(
+          `UPDATE guests SET
+             first_name = $2,
+             surname = $3,
+             display_name = $4,
+             name = $5,
+             email = $6,
+             phone = COALESCE($7, phone),
+             claimed_at = COALESCE(claimed_at, now())
+           WHERE id = $1 RETURNING *`,
+          [row.id, firstName, surname, displayName, nextName, email, phone],
+        );
+        return { kind: "joined", guest: upd.rows[0] as GuestRow };
+      } catch (err) {
+        if (attempt === 0 && (isEmailUniqueViolation(err) || isPhoneUniqueViolation(err))) {
+          continue;
+        }
+        if (isPhoneUniqueViolation(err)) {
+          throw httpError(409, PHONE_TAKEN_ERROR, { phone: PHONE_TAKEN_ERROR });
+        }
+        if (isEmailUniqueViolation(err)) {
+          const existing = await findByEmail(opts.eventId, email);
+          if (existing && (!phone || existing.phone === phone)) {
+            return { kind: "joined", guest: existing };
+          }
+          throw httpError(409, EMAIL_TAKEN_ERROR, { email: EMAIL_TAKEN_ERROR });
+        }
+        throw err;
+      }
+    }
+
+    try {
+      const ins = await pool.query(
+        `INSERT INTO guests (event_id, name, first_name, surname, display_name, email, phone, token, claimed_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
+         RETURNING *`,
+        [opts.eventId, name, firstName, surname, displayName, email, phone, nanoid(24)],
+      );
+      return { kind: "joined", guest: ins.rows[0] as GuestRow };
     } catch (err) {
+      if (attempt === 0 && (isEmailUniqueViolation(err) || isPhoneUniqueViolation(err))) {
+        continue;
+      }
       if (isPhoneUniqueViolation(err)) {
         throw httpError(409, PHONE_TAKEN_ERROR, { phone: PHONE_TAKEN_ERROR });
+      }
+      if (isEmailUniqueViolation(err)) {
+        const existing = await findByEmail(opts.eventId, email);
+        if (existing && (!phone || existing.phone === phone)) {
+          return { kind: "joined", guest: existing };
+        }
+        throw httpError(409, EMAIL_TAKEN_ERROR, { email: EMAIL_TAKEN_ERROR });
       }
       throw err;
     }
   }
 
-  try {
-    const ins = await pool.query(
-      `INSERT INTO guests (event_id, name, first_name, surname, display_name, email, phone, token, claimed_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
-       RETURNING *`,
-      [opts.eventId, name, firstName, surname, displayName, email, phone, nanoid(24)],
-    );
-    return { kind: "joined", guest: ins.rows[0] as GuestRow };
-  } catch (err) {
-    if (isPhoneUniqueViolation(err)) {
-      throw httpError(409, PHONE_TAKEN_ERROR, { phone: PHONE_TAKEN_ERROR });
-    }
-    throw err;
-  }
+  throw httpError(500, "Could not complete guest join");
 }
 
 /** True when the guest has a real display/board name (not just "Guest <n>"). */
@@ -423,8 +461,15 @@ export async function setGuestReceiptName(guestId: string, nameRaw: string): Pro
 export async function setGuestEmail(guestId: string, emailRaw: string): Promise<GuestRow> {
   const email = normalizeEmail(emailRaw);
   if (!email || !isValidEmail(email)) throw httpError(400, "Please enter a valid email address");
-  const upd = await pool.query("UPDATE guests SET email = $2 WHERE id = $1 RETURNING *", [guestId, email]);
-  return upd.rows[0] as GuestRow;
+  try {
+    const upd = await pool.query("UPDATE guests SET email = $2 WHERE id = $1 RETURNING *", [guestId, email]);
+    return upd.rows[0] as GuestRow;
+  } catch (err) {
+    if (isEmailUniqueViolation(err)) {
+      throw httpError(409, EMAIL_TAKEN_ERROR, { email: EMAIL_TAKEN_ERROR });
+    }
+    throw err;
+  }
 }
 
 export function hashCode(guestId: string, code: string): string {
@@ -465,18 +510,56 @@ export async function verifyGuestCode(opts: {
   const guest = phone ? await findByPhone(opts.eventId, phone) : undefined;
   if (!guest) throw httpError(400, "Invalid or expired code");
 
-  const c = await pool.query(
-    `SELECT id, code_hash FROM guest_login_codes
-     WHERE guest_id = $1 AND used_at IS NULL AND expires_at > now()
-     ORDER BY created_at DESC LIMIT 1`,
-    [guest.id],
-  );
-  const row = c.rows[0] as { id: string; code_hash: string } | undefined;
-  if (!row || !safeEqual(row.code_hash, hashCode(guest.id, opts.code.trim()))) {
-    throw httpError(400, "Invalid or expired code");
+  const client = await pool.connect();
+  let inTx = false;
+  try {
+    await client.query("BEGIN");
+    inTx = true;
+    const c = await client.query(
+      `SELECT id, code_hash, attempts FROM guest_login_codes
+       WHERE guest_id = $1 AND used_at IS NULL AND expires_at > now()
+       ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+      [guest.id],
+    );
+    const row = c.rows[0] as { id: string; code_hash: string; attempts: number } | undefined;
+    if (!row || row.attempts >= CODE_MAX_ATTEMPTS) {
+      await client.query("COMMIT");
+      inTx = false;
+      throw httpError(400, "Invalid or expired code — request a new one");
+    }
+    const ok = safeEqual(row.code_hash, hashCode(guest.id, opts.code.trim()));
+    if (!ok) {
+      await client.query(
+        `UPDATE guest_login_codes SET attempts = attempts + 1,
+           used_at = CASE WHEN attempts + 1 >= $2 THEN now() ELSE used_at END,
+           desk_code = CASE WHEN attempts + 1 >= $2 THEN NULL ELSE desk_code END
+         WHERE id = $1`,
+        [row.id, CODE_MAX_ATTEMPTS],
+      );
+      await client.query("COMMIT");
+      inTx = false;
+      throw httpError(400, "Invalid or expired code");
+    }
+    await client.query("UPDATE guest_login_codes SET used_at = now(), desk_code = NULL WHERE id = $1", [row.id]);
+    const claimed = await client.query(
+      "UPDATE guests SET claimed_at = COALESCE(claimed_at, now()) WHERE id = $1 RETURNING *",
+      [guest.id],
+    );
+    await client.query("COMMIT");
+    inTx = false;
+    return (claimed.rows[0] as GuestRow | undefined) ?? guest;
+  } catch (e) {
+    if (inTx) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        /* ignore rollback failure */
+      }
+    }
+    throw e;
+  } finally {
+    client.release();
   }
-  await pool.query("UPDATE guest_login_codes SET used_at = now(), desk_code = NULL WHERE id = $1", [row.id]);
-  return guest;
 }
 
 /** Opaque, per-event key for "is this guest the current leader" without exposing guest ids. */

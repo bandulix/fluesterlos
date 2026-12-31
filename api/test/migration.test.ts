@@ -47,22 +47,34 @@ describe("upgrade from v0.2.0", () => {
         payload: { itemId: item.rows[0].id, amount: 100 },
       });
       expect(bid.statusCode).toBe(200);
-      // Joining by phone on the same device attaches the phone to the old guest.
+      // Re-joining on the same device with mandatory firstName + surname + email preserves the old guest and attaches optional phone.
       const join = await app.inject({
         method: "POST",
         url: "/api/events/oldevent/join",
         headers: { "x-guest-token": "legacy-token-000000000000" },
-        payload: { phone: "0810000077" },
+        payload: { firstName: "Olga", surname: "Berg", email: "olga@example.org", phone: "0810000077" },
       });
       expect(join.statusCode).toBe(200);
-      expect(join.json().guest).toMatchObject({ name: "Olga", email: "olga@example.org", phone: "+66810000077" });
-      // Two guests may now share an email (e.g. a couple), keyed by different phones.
+      expect(join.json().guest).toMatchObject({
+        name: "Olga",
+        firstName: "Olga",
+        surname: "Berg",
+        email: "olga@example.org",
+        phone: "+66810000077",
+        token: "legacy-token-000000000000",
+      });
+      // New guests can join on the migrated database with firstName + surname + email (phone optional).
       const second = await app.inject({
         method: "POST",
         url: "/api/events/oldevent/join",
-        payload: { phone: "0810000078", email: "olga@example.org" },
+        payload: { firstName: "Otto", surname: "Berg", email: "otto@example.org" },
       });
       expect(second.statusCode).toBe(200);
+      expect(second.json().guest).toMatchObject({
+        name: "Otto Berg",
+        email: "otto@example.org",
+        phone: null,
+      });
     } finally {
       await app.close();
     }

@@ -135,7 +135,7 @@ describe("donation channel threshold", () => {
     expect(after.json().payment.promptpayPayload == null || after.json().invoice.lines.length === 0).toBe(true);
   });
 
-  it("keeps auction PromptPay on the lots subtotal and routes each donation total", async () => {
+  it("uses the combined grand total for PromptPay and routes each donation total", async () => {
     await app.inject({
       method: "PUT",
       url: "/api/host/settings",
@@ -174,7 +174,7 @@ describe("donation channel threshold", () => {
     expect(mercy.json().invoice.lotsTotal).toBe(2000);
     expect(mercy.json().invoice.donationsTotal).toBe(10000);
     expect(mercy.json().invoice.total).toBe(12000);
-    expect(mercy.json().payment.promptpayPayload).toBe(promptPayPayload("0890000000", 2000));
+    expect(mercy.json().payment.promptpayPayload).toBe(promptPayPayload("0890000000", 12000));
     expect(mercy.json().invoice.donationPayment).toMatchObject({ channel: "mercy", donationsTotal: 10000, needsReceipt: true });
     expect(mercy.json().invoice.donationPayment.promptpayPayload).toBeNull();
 
@@ -185,7 +185,7 @@ describe("donation channel threshold", () => {
     });
     expect(wolf.json().invoice.lotsTotal).toBe(0);
     expect(wolf.json().invoice.donationsTotal).toBe(9999);
-    expect(wolf.json().payment.promptpayPayload).toBeNull();
+    expect(wolf.json().payment.promptpayPayload).toBe(promptPayPayload("0890000000", 9999));
     expect(wolf.json().invoice.donationPayment).toMatchObject({ channel: "wolfgang", donationsTotal: 9999 });
     expect(wolf.json().invoice.donationPayment.promptpayPayload).toBe(promptPayPayload("0810000000", 9999));
 

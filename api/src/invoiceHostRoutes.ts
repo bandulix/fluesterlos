@@ -320,7 +320,11 @@ export function registerInvoiceHostRoutes(
     const path = rows[0]?.payslip_path as string | undefined;
     if (!path) return reply.code(404).send({ error: "No payslip uploaded" });
     const buf = await readDataFile(path);
-    return reply.type(contentTypeFor(path)).send(buf);
+    return reply
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Security-Policy", "sandbox")
+      .type(contentTypeFor(path))
+      .send(buf);
   });
 
   const confirmSchema = z.object({
