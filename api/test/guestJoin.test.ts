@@ -69,6 +69,67 @@ describe("guest join with mandatory first name, surname, and email (no confirmat
     expect(mailbox.sent).toHaveLength(0);
   });
 
+  it("handles optional mobile number: empty/null allowed, valid normalized, invalid 400, duplicate on other guest 409", async () => {
+    // Invalid non-empty phone -> 400 with field error
+    const bad = await join({
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+      phone: "123",
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().fields?.phone).toMatch(/valid phone/i);
+
+    // Valid Thai local mobile number -> normalized and saved
+    const withPhone = await join({
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+      phone: "081 234 5678",
+    });
+    expect(withPhone.statusCode).toBe(200);
+    expect(withPhone.json().guest.phone).toBe("+66812345678");
+
+    // Same guest re-joining with same phone succeeds cleanly
+    const sameAgain = await join({
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+      phone: "081 234 5678",
+    });
+    expect(sameAgain.statusCode).toBe(200);
+    expect(sameAgain.json().guest.id).toBe(withPhone.json().guest.id);
+    expect(sameAgain.json().guest.phone).toBe("+66812345678");
+
+    // Different guest with same mobile number -> clean 409 (no 500 unique-index crash)
+    const dupNew = await join({
+      firstName: "Ben",
+      surname: "Weber",
+      email: "ben@example.org",
+      phone: "081 234 5678",
+    });
+    expect(dupNew.statusCode).toBe(409);
+
+    // Different guest joining with empty/null phone succeeds cleanly
+    const noPhone = await join({
+      firstName: "Ben",
+      surname: "Weber",
+      email: "ben@example.org",
+      phone: "",
+    });
+    expect(noPhone.statusCode).toBe(200);
+    expect(noPhone.json().guest.phone).toBeNull();
+
+    // Existing guest trying to switch to Anna's phone -> clean 409
+    const dupUpdate = await join({
+      firstName: "Ben",
+      surname: "Weber",
+      email: "ben@example.org",
+      phone: "081 234 5678",
+    });
+    expect(dupUpdate.statusCode).toBe(409);
+  });
+
   it("email-only guest can bid immediately and appears with FirstName Surname", async () => {
     const g = await joinGuestEmail(app, code, {
       firstName: "Max",

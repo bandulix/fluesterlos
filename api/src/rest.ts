@@ -337,7 +337,13 @@ export function registerRestRoutes(
     const code = codeOf((req.params as { code: string }).code);
     const event = await getEventByCode(code);
     if (!event) return reply.code(404).send({ error: "Event not found" });
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    const body = (req.body ?? {}) as {
+      firstName?: unknown;
+      surname?: unknown;
+      email?: unknown;
+      phone?: string | null;
+      name?: unknown;
+    };
     const checked = validateGuestJoinInput({
       firstName: body.firstName,
       surname: body.surname,
@@ -349,15 +355,27 @@ export function registerRestRoutes(
       return reply.code(400).send({ error: checked.error, fields: checked.fields });
     }
     const deviceId = ensureDeviceId(req, reply);
-    const result = await joinGuest({
-      eventId: event.id,
-      firstName: checked.firstName,
-      surname: checked.surname,
-      email: checked.email,
-      phone: checked.phone,
-      name: typeof body.name === "string" ? body.name : undefined,
-      presentedToken: tokenFromRequest(req as never),
-    });
+    let result;
+    try {
+      result = await joinGuest({
+        eventId: event.id,
+        firstName: checked.firstName,
+        surname: checked.surname,
+        email: checked.email,
+        phone: checked.phone,
+        name: typeof body.name === "string" ? body.name : undefined,
+        presentedToken: tokenFromRequest(req as never),
+      });
+    } catch (err) {
+      const e = err as Error & { statusCode?: number; fields?: Record<string, string> };
+      if (e.statusCode && e.statusCode >= 400 && e.statusCode < 500) {
+        return reply.code(e.statusCode).send({
+          error: e.message,
+          ...(e.fields ? { fields: e.fields } : {}),
+        });
+      }
+      throw err;
+    }
     const guest = result.guest;
     await rememberDevice(guest.id, deviceId);
     setGuestCookie(reply, guest.token);

@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, assetUrl, getGuestToken, GuestMe, LivePayload, setGuestToken } from "../lib/api";
 import { JoinFieldErrors, resolvePostJoinPath, validateJoinForm } from "../lib/joinLogic";
+import { formatPhoneInput } from "../lib/phoneInput";
 import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
 import { BrandFooter } from "../components/BrandFooter";
@@ -13,7 +14,7 @@ import "../guest/guest.css";
 type JoinResponse = { guest: { token: string } };
 
 /**
- * One screen: mandatory First Name, Surname, and Email Address + "Start bidding".
+ * One screen: mandatory First Name, Surname, and Email Address, plus optional Mobile Number + "Start bidding".
  * Immediate participation with NO confirmation email and NO 6-digit code gate.
  * Preserves table-QR deep links (?item=... / ?gewerk=...) across joining.
  */
@@ -26,6 +27,7 @@ export function JoinPage() {
   const [firstName, setFirstName] = useState("");
   const [surname, setSurname] = useState("");
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
   const [fieldErrors, setFieldErrors] = useState<JoinFieldErrors>({});
   const [error, setError] = useState<string | null>(null);
   const [event, setEvent] = useState<LivePayload | null>(null);
@@ -64,27 +66,33 @@ export function JoinPage() {
     e.preventDefault();
     if (busy) return;
     setError(null);
-    const check = validateJoinForm({ firstName, surname, email });
+    const check = validateJoinForm({ firstName, surname, email, phone });
     if (!check.ok) {
       setFieldErrors(check.errors);
       const firstBad = check.errors.firstName
         ? "g-first-name"
         : check.errors.surname
           ? "g-surname"
-          : "g-email";
+          : check.errors.email
+            ? "g-email"
+            : "g-phone";
       document.getElementById(firstBad)?.focus();
       return;
     }
     setFieldErrors({});
     setBusy(true);
     try {
+      const payload: { firstName: string; surname: string; email: string; phone?: string } = {
+        firstName: check.firstName,
+        surname: check.surname,
+        email: check.email,
+      };
+      if (check.phone) {
+        payload.phone = check.phone;
+      }
       const res = await api<JoinResponse>(`/api/events/${code}/join`, {
         method: "POST",
-        body: JSON.stringify({
-          firstName: check.firstName,
-          surname: check.surname,
-          email: check.email,
-        }),
+        body: JSON.stringify(payload),
       });
       setGuestToken(code, res.guest.token);
       nav(postJoinTarget, { replace: true });
@@ -208,7 +216,7 @@ export function JoinPage() {
               type="email"
               inputMode="email"
               autoComplete="email"
-              enterKeyHint="go"
+              enterKeyHint="next"
               required
               maxLength={200}
               value={email}
@@ -223,6 +231,34 @@ export function JoinPage() {
             {fieldErrors.email && (
               <p id="g-email-err" className="g-hint-warn g-small" role="alert">
                 {fieldErrors.email === "invalid" ? t("join.emailInvalid") : t("join.emailRequired")}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="g-field-label" htmlFor="g-phone">
+              {t("join.phoneLabel")}
+            </label>
+            <input
+              id="g-phone"
+              className="g-big-input g-text-input"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              enterKeyHint="go"
+              maxLength={40}
+              value={phone}
+              placeholder={t("join.phonePlaceholder")}
+              onChange={(e) => {
+                setPhone(formatPhoneInput(e.target.value));
+                if (fieldErrors.phone) setFieldErrors((prev) => ({ ...prev, phone: undefined }));
+              }}
+              aria-invalid={Boolean(fieldErrors.phone) || undefined}
+              aria-describedby={fieldErrors.phone ? "g-phone-err" : undefined}
+            />
+            {fieldErrors.phone && (
+              <p id="g-phone-err" className="g-hint-warn g-small" role="alert">
+                {t("join.phoneInvalid")}
               </p>
             )}
           </div>

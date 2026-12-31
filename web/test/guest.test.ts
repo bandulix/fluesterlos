@@ -272,9 +272,21 @@ describe("a closed lot is settled before the night ends", () => {
   });
 });
 
-describe("mandatory first name, surname, and email join + deep-link preservation", () => {
-  it("validates all three required fields and normalizes email", () => {
+describe("mandatory first name, surname, and email join + optional mobile number + deep-link preservation", () => {
+  it("validates all three required fields and normalizes email without requiring a phone", () => {
     expect(validateJoinForm({ firstName: "  Anna ", surname: " Müller ", email: " Anna@Example.ORG " })).toEqual({
+      ok: true,
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+    });
+    expect(validateJoinForm({ firstName: "Anna", surname: "Müller", email: "anna@example.org", phone: "" })).toEqual({
+      ok: true,
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+    });
+    expect(validateJoinForm({ firstName: "Anna", surname: "Müller", email: "anna@example.org", phone: "   " })).toEqual({
       ok: true,
       firstName: "Anna",
       surname: "Müller",
@@ -287,6 +299,62 @@ describe("mandatory first name, surname, and email join + deep-link preservation
     expect(validateJoinForm({ firstName: "Anna", surname: "Müller", email: "bad" })).toEqual({
       ok: false,
       errors: { email: "invalid" },
+    });
+  });
+
+  it("accepts valid optional mobile numbers and rejects invalid non-empty numbers", () => {
+    expect(
+      validateJoinForm({
+        firstName: "Anna",
+        surname: "Müller",
+        email: "anna@example.org",
+        phone: " 081 234 5678 ",
+      }),
+    ).toEqual({
+      ok: true,
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+      phone: "081 234 5678",
+    });
+
+    expect(
+      validateJoinForm({
+        firstName: "Anna",
+        surname: "Müller",
+        email: "anna@example.org",
+        phone: "+49 151 23456789",
+      }),
+    ).toEqual({
+      ok: true,
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+      phone: "+49 151 23456789",
+    });
+
+    expect(
+      validateJoinForm({
+        firstName: "Anna",
+        surname: "Müller",
+        email: "anna@example.org",
+        phone: "081 234",
+      }),
+    ).toEqual({
+      ok: false,
+      errors: { phone: "invalid" },
+    });
+
+    expect(
+      validateJoinForm({
+        firstName: "Anna",
+        surname: "Müller",
+        email: "anna@example.org",
+        phone: "not-a-phone",
+      }),
+    ).toEqual({
+      ok: false,
+      errors: { phone: "invalid" },
     });
   });
 

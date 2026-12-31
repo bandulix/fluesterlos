@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
-import { validateGuestJoinInput } from "../src/guestAuth.js";
+import { resolveGuestJoinTarget, validateGuestJoinInput } from "../src/guestAuth.js";
 import { computeCombinedInvoiceTotals } from "../src/invoices.js";
 import { promptPayPayload } from "../src/promptpay.js";
 import { resultsCsv, resultsXlsx, type EventResults } from "../src/results.js";
@@ -49,6 +49,80 @@ describe("mandatory first name, surname, and email join validation", () => {
     if (!badEmail.ok) {
       expect(badEmail.fields.email).toMatch(/valid email/i);
     }
+  });
+
+  it("handles optional mobile number: empty/null stays nullable, valid normalizes to E.164, invalid fails with field error", () => {
+    // Empty string, whitespace, or null -> phone stays null
+    for (const phone of [undefined, null, "", "   "]) {
+      const res = validateGuestJoinInput({
+        firstName: "Anna",
+        surname: "Müller",
+        email: "anna@example.org",
+        phone,
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.phone).toBeNull();
+    }
+
+    // Valid Thai local number -> normalized with default TH country code
+    const thai = validateGuestJoinInput({
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+      phone: "081 234 5678",
+    });
+    expect(thai.ok).toBe(true);
+    if (thai.ok) expect(thai.phone).toBe("+66812345678");
+
+    // Valid international number -> normalized to E.164
+    const intl = validateGuestJoinInput({
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+      phone: "+49 151 23456789",
+    });
+    expect(intl.ok).toBe(true);
+    if (intl.ok) expect(intl.phone).toBe("+4915123456789");
+
+    // Invalid non-empty mobile numbers -> clear 400 validation error
+    for (const bad of ["123", "not-a-phone", "081 234", 12345]) {
+      const res = validateGuestJoinInput({
+        firstName: "Anna",
+        surname: "Müller",
+        email: "anna@example.org",
+        phone: bad,
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.fields.phone).toMatch(/valid phone/i);
+        expect(res.error).toMatch(/valid phone/i);
+      }
+    }
+  });
+
+  it("resolves (event_id, phone) uniqueness cleanly for same guest vs another guest vs pre-added phone-only guest", () => {
+    const anna = { id: "g-anna", email: "anna@example.org", phone: "+66812345678" };
+    const ben = { id: "g-ben", email: "ben@example.org", phone: null };
+    const preAdded = { id: "g-vip", email: null, phone: "+66899998888" };
+
+    // Same guest re-joining with their own phone succeeds
+    expect(resolveGuestJoinTarget(anna, anna)).toEqual({ ok: true, targetId: "g-anna" });
+    // Existing guest adding an unused phone succeeds
+    expect(resolveGuestJoinTarget(ben, undefined)).toEqual({ ok: true, targetId: "g-ben" });
+    // Brand-new guest with unused phone succeeds
+    expect(resolveGuestJoinTarget(undefined, undefined)).toEqual({ ok: true, targetId: null });
+    // Host pre-added phone-only guest (email: null) can be claimed cleanly
+    expect(resolveGuestJoinTarget(undefined, preAdded)).toEqual({ ok: true, targetId: "g-vip" });
+    // Existing guest attempting to take another guest's phone returns 409 conflict
+    expect(resolveGuestJoinTarget(ben, anna)).toMatchObject({
+      ok: false,
+      statusCode: 409,
+    });
+    // New email attempting to use a phone already registered to another guest returns 409 conflict
+    expect(resolveGuestJoinTarget(undefined, anna)).toMatchObject({
+      ok: false,
+      statusCode: 409,
+    });
   });
 });
 

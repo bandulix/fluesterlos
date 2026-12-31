@@ -218,15 +218,6 @@ export async function migrate() {
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS donations_total NUMERIC(12,2);
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gewerke_total NUMERIC(12,2);
 
-    CREATE TABLE IF NOT EXISTS invoice_gewerke (
-      invoice_id UUID NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
-      gewerk_id UUID NOT NULL REFERENCES gewerke(id) ON DELETE CASCADE,
-      project_title TEXT NOT NULL DEFAULT '',
-      title TEXT NOT NULL,
-      amount NUMERIC(12,2) NOT NULL,
-      PRIMARY KEY (invoice_id, gewerk_id)
-    );
-
     CREATE TABLE IF NOT EXISTS needs (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -455,6 +446,15 @@ export async function migrate() {
     ALTER TABLE project_pledges ADD COLUMN IF NOT EXISTS anonymous BOOLEAN NOT NULL DEFAULT true;
     ALTER TABLE project_pledges ADD COLUMN IF NOT EXISTS public_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE project_pledges ADD COLUMN IF NOT EXISTS show_amount BOOLEAN NOT NULL DEFAULT false;
+
+    CREATE TABLE IF NOT EXISTS invoice_gewerke (
+      invoice_id UUID NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+      gewerk_id UUID NOT NULL REFERENCES gewerke(id) ON DELETE CASCADE,
+      project_title TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      amount NUMERIC(12,2) NOT NULL,
+      PRIMARY KEY (invoice_id, gewerk_id)
+    );
 
     CREATE TABLE IF NOT EXISTS admin_invites (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
