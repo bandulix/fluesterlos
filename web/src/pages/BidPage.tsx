@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, clearGuestToken, getGuestToken, GuestMe, LiveItem, maskPhone, Need } from "../lib/api";
+import { joinPathWithDeepLink } from "../lib/joinLogic";
 import { pledgedNeedIds, pledgeTotal, raisedSplit, recognitionMoves } from "../lib/pledgeLogic";
 import { formatAmount, parseCurrency } from "../lib/money";
 import { useLive } from "../lib/useLive";
@@ -56,6 +57,10 @@ const prefetchInvoice = () => import("./InvoicePage");
 export function BidPage() {
   const { code = "" } = useParams();
   const nav = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const deepItemId = searchParams.get("item");
+  const deepHandled = useRef<string | null>(null);
   const token = getGuestToken(code);
   const { live, error, flashKey, lastBid, lastPledge, pledgeKey, clockOffsetMs } = useLive(code);
   const now = useNow(clockOffsetMs);
@@ -90,16 +95,36 @@ export function BidPage() {
     const res = await api<GuestMe>(`/api/events/${code}/me`, {}, token);
     if (!res.guest) {
       clearGuestToken(code);
-      nav(`/e/${code}`, { replace: true });
+      nav(joinPathWithDeepLink(code, { search: location.search }), { replace: true });
       return;
     }
     setMe(res);
-  }, [code, token, nav]);
+  }, [code, token, nav, location.search]);
 
   useEffect(() => {
-    if (!token) nav(`/e/${code}`, { replace: true });
+    if (!token) nav(joinPathWithDeepLink(code, { search: location.search }), { replace: true });
     else loadMe().catch(() => undefined);
-  }, [token, code, nav, loadMe]);
+  }, [token, code, nav, loadMe, location.search]);
+
+  // Deep-link from a physical table QR (?item=<id>): scroll to and highlight that lot.
+  useEffect(() => {
+    if (!deepItemId || !live || deepHandled.current === deepItemId) return;
+    const match = live.items.find((it) => it.id === deepItemId);
+    if (!match) return;
+    deepHandled.current = deepItemId;
+    setCategory("auction");
+    setFilter("all");
+    setLiveLot(match.id);
+    setFlashId(match.id);
+    const scrollId = window.setTimeout(() => {
+      document.getElementById(`item-${match.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+    const clearId = window.setTimeout(() => setFlashId((cur) => (cur === match.id ? null : cur)), 2400);
+    return () => {
+      window.clearTimeout(scrollId);
+      window.clearTimeout(clearId);
+    };
+  }, [deepItemId, live]);
 
   // Outbid detection: winning → outbid since the last update.
   const statuses = useMemo(() => (live && me ? statusMap(live.items, me) : null), [live, me]);
@@ -331,10 +356,11 @@ export function BidPage() {
   const needs = live.needs ?? [];
   const myPledgeIds = pledgedNeedIds(me?.pledges);
   const myPledgeSum = pledgeTotal(me?.pledges);
+  const myProjectSum = (me?.projectPledges ?? []).reduce((s, p) => s + p.amount, 0);
   const raised = raisedSplit(live.stats);
   const showSplit = needs.length > 0 || raised.donations > 0;
-  const owes = won.length > 0 || myPledgeSum > 0;
-  const hasBid = (me?.bidItemIds?.length ?? 0) > 0 || myPledgeSum > 0;
+  const owes = won.length > 0 || myPledgeSum > 0 || myProjectSum > 0;
+  const hasBid = (me?.bidItemIds?.length ?? 0) > 0 || myPledgeSum > 0 || myProjectSum > 0;
   const myNeeds = needs.filter((n) => myPledgeIds.includes(n.id));
   const donateNeeds = donateFilter === "mine" ? myNeeds : needs;
   const amountOn = (id: string) => (me?.pledges ?? []).filter((p) => p.needId === id).reduce((s, p) => s + p.amount, 0);
@@ -355,8 +381,9 @@ export function BidPage() {
       (editName || (!me.guest.nameSet && !nudgeDismissed && hasBid && toast == null)),
   );
   const outbidItem = outbid ? live.items.find((x) => x.id === outbid) : undefined;
-  // Only on the guest's own phone: their name plus the masked tail of their own number.
-  const who = me?.guest ? `${me.guest.name}${me.guest.phone ? ` (${maskPhone(me.guest.phone)})` : ""}` : "";
+  const who = me?.guest
+    ? `${me.guest.name}${me.guest.email ? ` (${me.guest.email})` : me.guest.phone ? ` (${maskPhone(me.guest.phone)})` : ""}`
+    : "";
   const outbidVisible = Boolean(outbidItem && eventStatus === "open");
 
   return (
@@ -372,7 +399,8 @@ export function BidPage() {
         menu={
           me?.guest ? (
             <GuestMenu
-              who={who}
+              who={me.guest.name}
+              email={me.guest.email}
               projectsHref={(live.projects?.length ?? 0) > 0 ? `/e/${code}/projects` : undefined}
               payHref={eventStatus === "closed" && owes ? `/e/${code}/invoice` : undefined}
               onChangeName={eventStatus !== "closed" ? () => setEditName(true) : undefined}
@@ -470,13 +498,32 @@ export function BidPage() {
           />
         )}
 
-        {(live.projects?.length ?? 0) > 0 && (
-          <Link className="g-project-link" to={`/e/${code}/projects`}>
-            <span className="g-kicker">{t("project.fundCta")}</span>
-            <strong>{seedText(live.projects![0].copyKey, "title", live.projects![0].title)}</strong>
-            <span>{t("project.remaining", { amount: formatAmount(live.projects![0].remaining, ccy) })}</span>
+        {/* Two clear offer categories: Auction Lots & Vouchers vs School Building Gewerke */}
+        <nav className="g-offer-grid" aria-label={t("offers.label")}>
+          <button
+            type="button"
+            className={`g-offer-card${category === "auction" ? " is-active" : ""}`}
+            aria-current={category === "auction" ? "page" : undefined}
+            onClick={() => setCategory("auction")}
+          >
+            <span className="g-offer-kicker">{plural("bid.oneLot", "bid.lots", live.items.length)}</span>
+            <strong>{t("offers.auctionTitle")}</strong>
+            <span className="g-offer-sub">{t("offers.auctionSub")}</span>
+          </button>
+          <Link className="g-offer-card" to={`/e/${code}/projects`}>
+            <span className="g-offer-kicker">
+              {(live.projects?.length ?? 0) > 0
+                ? `${live.projects![0].percent}% · ${t("project.remaining", { amount: formatAmount(live.projects![0].remaining, ccy) })}`
+                : t("project.fundCta")}
+            </span>
+            <strong>
+              {(live.projects?.length ?? 0) > 0
+                ? `${t("offers.schoolTitle")} — ${seedText(live.projects![0].copyKey, "title", live.projects![0].title)}`
+                : t("offers.schoolTitle")}
+            </strong>
+            <span className="g-offer-sub">{t("offers.schoolSub")}</span>
           </Link>
-        )}
+        </nav>
 
         <div className="g-switch" role="tablist" aria-label={t("cat.label")}>
           <button type="button" role="tab" aria-selected={category === "auction"} className={category === "auction" ? "is-active" : ""} onClick={() => setCategory("auction")}>

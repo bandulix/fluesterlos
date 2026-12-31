@@ -229,10 +229,13 @@ export function registerInvoiceHostRoutes(
     const list = await listEventInvoices(event.id);
     const routes = await listDonationRoutes(event.id);
     const routeOf = new Map(routes.map((r) => [r.guestId, r]));
-    const invoices = list.map(({ invoice, lines, donations }) => {
+    const invoices = list.map(({ invoice, lines, donations, gewerke }) => {
       const donationsTotal = invoice.donations_total == null
         ? money(donations.reduce((s, l) => s + money(l.amount), 0))
         : money(invoice.donations_total);
+      const gewerkeTotal = invoice.gewerke_total == null
+        ? money(gewerke.reduce((s, g) => s + money(g.amount), 0))
+        : money(invoice.gewerke_total);
       const live = routeOf.get(invoice.guest_id as string);
       const stored = invoice.donation_channel === "mercy" || invoice.donation_channel === "wolfgang"
         ? (invoice.donation_channel as DonationChannel)
@@ -242,14 +245,18 @@ export function registerInvoiceHostRoutes(
         : donationsTotal > 0
           ? live?.channel ?? null
           : null;
+      const payslipPath = (invoice.payslip_path as string | null) ?? null;
       return {
       id: invoice.id,
       guestId: invoice.guest_id,
       guestName: invoice.guest_name,
-      guestEmail: invoice.guest_email,
-      guestPhone: invoice.guest_phone,
+      guestFirstName: (invoice.guest_first_name as string | null) ?? null,
+      guestSurname: (invoice.guest_surname as string | null) ?? null,
+      guestEmail: invoice.guest_email ?? null,
+      guestPhone: invoice.guest_phone ?? null,
       total: money(invoice.total),
       lotsTotal: invoice.lots_total == null ? money(lines.reduce((s, l) => s + money(l.amount), 0)) : money(invoice.lots_total),
+      gewerkeTotal,
       donationsTotal,
       donationChannel: channel,
       donationChannelLabel: channel
@@ -262,7 +269,8 @@ export function registerInvoiceHostRoutes(
       status: invoice.status,
       paymentMethod: invoice.payment_method ?? null,
       paidBy: invoice.paid_by ?? null,
-      hasPayslip: Boolean(invoice.payslip_path),
+      hasPayslip: Boolean(payslipPath),
+      payslipIsPdf: Boolean(payslipPath && payslipPath.toLowerCase().endsWith(".pdf")),
       paidAt: invoice.paid_at ? new Date(invoice.paid_at).toISOString() : null,
       vouchersEmailedAt: invoice.vouchers_emailed_at
         ? new Date(invoice.vouchers_emailed_at).toISOString()
@@ -277,6 +285,12 @@ export function registerInvoiceHostRoutes(
         sponsorName: l.sponsor_name,
         handedOverAt: l.handed_over_at ? new Date(l.handed_over_at).toISOString() : null,
       })),
+      gewerke: gewerke.map((g) => ({
+        gewerkId: g.gewerk_id,
+        projectTitle: g.project_title,
+        title: g.title,
+        amount: money(g.amount),
+      })),
       donations: donations.map((d) => ({
         needId: d.need_id,
         title: d.title,
@@ -289,6 +303,7 @@ export function registerInvoiceHostRoutes(
     const summary = {
       invoices: invoices.length,
       paid: invoices.filter((i) => i.status === "paid").length,
+      slipsAwaitingReview: invoices.filter((i) => i.status === "payslip_uploaded").length,
       totalAmount: money(invoices.reduce((s, i) => s + i.total, 0)),
       paidAmount: money(invoices.filter((i) => i.status === "paid").reduce((s, i) => s + i.total, 0)),
       items: allLines.length,

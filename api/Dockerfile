@@ -16,6 +16,7 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/api/package.json ./api/package.json
 COPY --from=build /app/api/dist ./api/dist
+COPY web/public/brand/thaiger/logo-320.png ./web/public/brand/thaiger/logo-320.png
 WORKDIR /app/api
 EXPOSE 3000
 CMD ["node", "dist/index.js"]

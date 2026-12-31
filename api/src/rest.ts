@@ -15,6 +15,7 @@ import {
   hasChosenName,
   tokenFromRequest,
   upsertGuest,
+  validateGuestJoinInput,
   verifyGuestCode,
 } from "./guestAuth.js";
 import { upsertSponsor } from "./sponsors.js";
@@ -22,6 +23,7 @@ import { ensureDeviceId, rememberDevice } from "./devices.js";
 import { isAllowedOrigin, rateLimitFor } from "./security.js";
 import { cookieSecure } from "./hostAuth.js";
 import { listGuestPledges } from "./needs.js";
+import { myProjectPledges } from "./projects.js";
 import { applyProxyBids, soCloseOffer } from "./proxyBid.js";
 
 /** Seconds the guest app offers "Undo" after a bid. */
@@ -65,6 +67,9 @@ function isImageUpload(file: { filename: string; mimetype: string }) {
 function guestDto(g: {
   id: string;
   name: string;
+  first_name?: string | null;
+  surname?: string | null;
+  display_name?: string | null;
   email: string | null;
   phone: string | null;
   token: string;
@@ -80,10 +85,13 @@ function guestDto(g: {
   return {
     id: g.id,
     name: g.name,
+    firstName: g.first_name ?? null,
+    surname: g.surname ?? null,
+    displayName: g.display_name ?? g.name,
     nameSet: hasChosenName(g),
     guestNo: g.guest_no ?? null,
     email: g.email,
-    phone: g.phone,
+    phone: g.phone ?? null,
     token: g.token,
     receiptName: g.receipt_name ?? null,
     recognition: {
@@ -237,19 +245,22 @@ export function registerRestRoutes(
     const event = await getEventByCode(code);
     if (!event) return reply.code(404).send({ error: "Event not found" });
     const { rows } = await pool.query(
-      `SELECT g.id, g.name, g.email, g.phone, g.created_at, g.claimed_at,
+      `SELECT g.id, g.name, g.first_name, g.surname, g.display_name, g.email, g.phone, g.created_at, g.claimed_at,
         (SELECT COUNT(*)::int FROM bids b WHERE b.guest_id = g.id) AS bid_count
        FROM guests g
        WHERE g.event_id = $1
-       ORDER BY g.phone NULLS LAST, lower(g.email)`,
+       ORDER BY lower(g.email) NULLS LAST, g.phone NULLS LAST, g.created_at`,
       [event.id],
     );
     return {
       guests: rows.map((g) => ({
         id: g.id,
         name: g.name,
-        email: g.email,
-        phone: g.phone,
+        firstName: g.first_name ?? null,
+        surname: g.surname ?? null,
+        displayName: g.display_name ?? g.name,
+        email: g.email ?? null,
+        phone: g.phone ?? null,
         joined: Boolean(g.claimed_at),
         bidCount: g.bid_count,
         createdAt: new Date(g.created_at).toISOString(),
@@ -258,9 +269,11 @@ export function registerRestRoutes(
   });
 
   const addGuestSchema = z.object({
-    phone: z.string().min(3).max(40),
+    firstName: z.string().max(80).optional().default(""),
+    surname: z.string().max(80).optional().default(""),
     name: z.string().max(120).optional().default(""),
     email: z.string().email().max(200).optional().or(z.literal("")),
+    phone: z.string().max(40).optional().nullable().or(z.literal("")),
   });
 
   app.post("/api/host/events/:code/guests", async (req, reply) => {
@@ -274,10 +287,28 @@ export function registerRestRoutes(
     if (!event) return reply.code(404).send({ error: "Event not found" });
     const parsed = addGuestSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    const guest = await upsertGuest(event.id, parsed.data.phone, parsed.data.name, parsed.data.email || null);
+    const guest = await upsertGuest({
+      eventId: event.id,
+      firstName: parsed.data.firstName || null,
+      surname: parsed.data.surname || null,
+      name: parsed.data.name || null,
+      email: parsed.data.email || null,
+      phone: parsed.data.phone || null,
+    });
     const live = await buildLivePayload(event.id, event.code);
     publish(event.code, "update", live);
-    return { guest: { id: guest.id, name: guest.name, phone: guest.phone, email: guest.email }, live };
+    return {
+      guest: {
+        id: guest.id,
+        name: guest.name,
+        firstName: guest.first_name ?? null,
+        surname: guest.surname ?? null,
+        displayName: guest.display_name ?? guest.name,
+        phone: guest.phone ?? null,
+        email: guest.email ?? null,
+      },
+      live,
+    };
   });
 
   /** Help desk: pending new-device codes. The host checks the person, then reads the code out. */
@@ -290,12 +321,6 @@ export function registerRestRoutes(
     const event = await getEventByCode(codeOf((req.params as { code: string }).code));
     if (!event) return reply.code(404).send({ error: "Event not found" });
     return { requests: await pendingLoginRequests(event.id) };
-  });
-
-  const joinSchema = z.object({
-    phone: z.string().min(3).max(40),
-    name: z.string().max(120).optional().default(""),
-    email: z.string().email().max(200).optional().or(z.literal("")),
   });
 
   function setGuestCookie(reply: import("fastify").FastifyReply, token: string) {
@@ -312,29 +337,27 @@ export function registerRestRoutes(
     const code = codeOf((req.params as { code: string }).code);
     const event = await getEventByCode(code);
     if (!event) return reply.code(404).send({ error: "Event not found" });
-    const parsed = joinSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const checked = validateGuestJoinInput({
+      firstName: body.firstName,
+      surname: body.surname,
+      email: body.email,
+      phone: body.phone,
+      name: body.name,
+    });
+    if (!checked.ok) {
+      return reply.code(400).send({ error: checked.error, fields: checked.fields });
+    }
     const deviceId = ensureDeviceId(req, reply);
     const result = await joinGuest({
       eventId: event.id,
-      eventTitle: event.title,
-      phone: parsed.data.phone,
-      name: parsed.data.name,
-      email: parsed.data.email || null,
+      firstName: checked.firstName,
+      surname: checked.surname,
+      email: checked.email,
+      phone: checked.phone,
+      name: typeof body.name === "string" ? body.name : undefined,
       presentedToken: tokenFromRequest(req as never),
-      deviceId,
-      log: req.log,
     });
-    if (result.kind === "code_sent") {
-      // Existing guest on a new device: never hand out their token here.
-      return reply.code(202).send({
-        verificationRequired: true,
-        phone: result.phone,
-        delivery: result.delivery,
-        maskedEmail: result.maskedEmail,
-        resendInSeconds: result.resendInSeconds,
-      });
-    }
     const guest = result.guest;
     await rememberDevice(guest.id, deviceId);
     setGuestCookie(reply, guest.token);
@@ -404,6 +427,7 @@ export function registerRestRoutes(
       watchedItemIds: watches.rows.map((r) => r.item_id as string),
       maxBids: maxes.rows.map((r) => ({ itemId: r.item_id as string, amount: money(r.max_amount) })),
       pledges: await listGuestPledges(guest.id, event.id),
+      projectPledges: await myProjectPledges(event.id, guest.id),
     };
   });
 

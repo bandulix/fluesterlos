@@ -73,13 +73,42 @@ export type PledgeExportRow = {
   paymentChannel: string;
 };
 
+export type GewerkExportRow = {
+  project: string;
+  gewerk: string;
+  donor: string;
+  firstName: string;
+  surname: string;
+  phone: string;
+  email: string;
+  amount: number;
+  kind: string;
+  paid: string;
+  currency: string;
+};
+
 export type EventResults = {
   rows: ResultRow[];
   pledges: PledgeExportRow[];
+  gewerke?: GewerkExportRow[];
   closed: boolean;
   timezone: string;
   zoneLabel: string;
 };
+
+const GEWERK_COLUMNS: Array<{ key: keyof GewerkExportRow; header: string; width: number }> = [
+  { key: "project", header: "Project", width: 24 },
+  { key: "gewerk", header: "Gewerk", width: 24 },
+  { key: "donor", header: "Donor", width: 24 },
+  { key: "firstName", header: "First name", width: 18 },
+  { key: "surname", header: "Surname", width: 18 },
+  { key: "phone", header: "Phone", width: 16 },
+  { key: "email", header: "Email", width: 28 },
+  { key: "amount", header: "Amount", width: 12 },
+  { key: "kind", header: "Type", width: 10 },
+  { key: "paid", header: "Paid", width: 8 },
+  { key: "currency", header: "Currency", width: 10 },
+];
 
 const PLEDGE_COLUMNS: Array<{ key: keyof PledgeExportRow; header: string; width: number }> = [
   { key: "need", header: "Need", width: 36 },
@@ -172,11 +201,38 @@ export async function eventResults(eventId: string): Promise<EventResults> {
     currency,
     paymentChannel: routeOf.get(r.guest_id) ? exportChannelLabel(routeOf.get(r.guest_id)!) : "",
   }));
+  const gewerkRes = await pool.query(
+    `SELECT pr.title AS project_title, gw.title AS gewerk_title,
+            g.name AS guest_name, g.first_name, g.surname, g.phone, g.email,
+            pl.amount, pl.kind, pl.payment_status, inv.status AS invoice_status
+     FROM project_pledges pl
+     JOIN gewerke gw ON gw.id = pl.gewerk_id
+     JOIN projects pr ON pr.id = gw.project_id
+     JOIN guests g ON g.id = pl.guest_id
+     LEFT JOIN invoices inv ON inv.event_id = pr.event_id AND inv.guest_id = pl.guest_id
+     WHERE pr.event_id = $1 AND pl.payment_status <> 'void'
+     ORDER BY pr.sort_order, gw.sort_order, pl.created_at`,
+    [eventId],
+  );
+  const gewerke: GewerkExportRow[] = gewerkRes.rows.map((r) => ({
+    project: r.project_title ?? "",
+    gewerk: r.gewerk_title ?? "",
+    donor: r.guest_name ?? "",
+    firstName: r.first_name ?? "",
+    surname: r.surname ?? "",
+    phone: r.phone ?? "",
+    email: r.email ?? "",
+    amount: money(r.amount),
+    kind: r.kind ?? "partial",
+    paid: r.payment_status === "paid" || r.invoice_status === "paid" ? "yes" : "no",
+    currency,
+  }));
   return {
     closed,
     timezone,
     zoneLabel: `${timezone}, ${offsetLabel(timezone, new Date(ev.rows[0].ends_at))}`,
     pledges,
+    gewerke,
     rows: rows.map((r, idx) => ({
       lot: idx + 1,
       item: r.title,
@@ -212,7 +268,7 @@ export function csvCell(v: unknown): string {
  * and need no visible apostrophe. Other cells starting with = + - @ are still neutralised.
  */
 export function resultsCsv(
-  res: Pick<EventResults, "rows" | "timezone" | "zoneLabel"> & { pledges?: PledgeExportRow[] },
+  res: Pick<EventResults, "rows" | "timezone" | "zoneLabel"> & { pledges?: PledgeExportRow[]; gewerke?: GewerkExportRow[] },
   opts: ExportOptions = {},
 ): string {
   const cols = resultColumns(opts);
@@ -226,7 +282,7 @@ export function resultsCsv(
     }).join(","),
   );
   // BOM so Excel opens UTF-8 (Thai, umlauts) correctly.
-  // Pledges are a second block, only when this event has any, so an auction-only file stays unchanged.
+  // Pledges and Gewerke are extra blocks only when this event has any, so an auction-only file stays unchanged.
   const pledgeBlock =
     res.pledges && res.pledges.length
       ? [
@@ -238,7 +294,18 @@ export function resultsCsv(
           ),
         ].join("\r\n") + "\r\n"
       : "";
-  return "\uFEFF" + [head, ...body].join("\r\n") + "\r\n" + pledgeBlock;
+  const gewerkBlock =
+    res.gewerke && res.gewerke.length
+      ? [
+          "",
+          csvCell("School Building Gewerke"),
+          GEWERK_COLUMNS.map((c) => csvCell(c.header)).join(","),
+          ...res.gewerke.map((g) =>
+            GEWERK_COLUMNS.map((c) => (c.key === "phone" ? csvCell(csvPhone(String(g.phone ?? ""))) : csvCell(g[c.key]))).join(","),
+          ),
+        ].join("\r\n") + "\r\n"
+      : "";
+  return "\uFEFF" + [head, ...body].join("\r\n") + "\r\n" + pledgeBlock + gewerkBlock;
 }
 
 export async function resultsXlsx(res: EventResults, title: string, opts: ExportOptions = {}): Promise<Buffer> {
@@ -280,6 +347,21 @@ export async function resultsXlsx(res: EventResults, title: string, opts: Export
     amount: money(active.reduce((s, p) => s + p.amount, 0)),
   });
   pledgeTotal.font = { bold: true };
+
+  if (res.gewerke && res.gewerke.length) {
+    const gs = wb.addWorksheet("Gewerke");
+    gs.columns = GEWERK_COLUMNS.map((c) => ({ header: c.header, key: c.key, width: c.width }));
+    gs.getRow(1).font = { bold: true };
+    gs.views = [{ state: "frozen", ySplit: 1 }];
+    for (const g of res.gewerke) gs.addRow(g);
+    gs.getColumn("amount").numFmt = "#,##0.00";
+    gs.getColumn("phone").numFmt = "@";
+    const gTotal = gs.addRow({
+      gewerk: "School building Gewerke total",
+      amount: money(res.gewerke.reduce((s, g) => s + g.amount, 0)),
+    });
+    gTotal.font = { bold: true };
+  }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 

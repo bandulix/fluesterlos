@@ -8,6 +8,8 @@ export type HostInvoice = {
   id: string;
   guestId: string;
   guestName: string;
+  guestFirstName?: string | null;
+  guestSurname?: string | null;
   guestEmail: string | null;
   guestPhone: string | null;
   total: number;
@@ -15,6 +17,7 @@ export type HostInvoice = {
   paymentMethod: PaymentMethod | null;
   paidBy: string | null;
   hasPayslip: boolean;
+  payslipIsPdf?: boolean;
   paidAt: string | null;
   vouchersEmailedAt: string | null;
   lines: Array<{
@@ -28,13 +31,40 @@ export type HostInvoice = {
     handedOverAt: string | null;
   }>;
   lotsTotal?: number;
+  gewerkeTotal?: number;
   donationsTotal?: number;
   donationChannel?: "mercy" | "wolfgang" | null;
   donationChannelLabel?: string | null;
   donationChannelSource?: "threshold" | "override" | null;
   receiptName?: string | null;
+  gewerke?: Array<{ gewerkId: string; projectTitle: string; title: string; amount: number }>;
   donations?: Array<{ needId: string; title: string; beneficiary: string; amount: number }>;
 };
+
+export type DeskStatusFilter = "all" | "slip_review" | "unpaid" | "paid";
+
+/** Filters invoices by status tab (including "Slip uploaded — review") and guest search text. */
+export function filterDeskInvoices(
+  invoices: HostInvoice[],
+  statusFilter: DeskStatusFilter,
+  query: string,
+): HostInvoice[] {
+  const byStatus = invoices.filter((inv) => {
+    if (statusFilter === "slip_review") return inv.status === "payslip_uploaded";
+    if (statusFilter === "unpaid") return inv.status === "unpaid";
+    if (statusFilter === "paid") return inv.status === "paid";
+    return true;
+  });
+  const q = query.trim().toLowerCase();
+  if (!q) return byStatus;
+  const digits = q.replace(/\D/g, "");
+  return byStatus.filter(
+    (i) =>
+      i.guestName.toLowerCase().includes(q) ||
+      (i.guestEmail ?? "").toLowerCase().includes(q) ||
+      (digits.length >= 3 && (i.guestPhone ?? "").replace(/\D/g, "").includes(digits)),
+  );
+}
 
 export type EmailStatus =
   | "sent"

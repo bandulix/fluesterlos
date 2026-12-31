@@ -86,6 +86,9 @@ export type LivePayload = {
 export type HostGuest = {
   id: string;
   name: string;
+  firstName?: string | null;
+  surname?: string | null;
+  displayName?: string | null;
   email: string | null;
   phone: string | null;
   joined?: boolean;
@@ -281,6 +284,9 @@ export type GuestMe = {
   guest: null | {
     id: string;
     name: string;
+    firstName?: string | null;
+    surname?: string | null;
+    displayName?: string | null;
     nameSet?: boolean;
     email: string | null;
     phone: string | null;
@@ -298,6 +304,7 @@ export type GuestMe = {
   watchedItemIds?: string[];
   maxBids?: Array<{ itemId: string; amount: number }>;
   pledges?: GuestPledge[];
+  projectPledges?: Array<{ gewerkId: string; amount: number }>;
 };
 
 export type LiveItem = LivePayload["items"][number];

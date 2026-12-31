@@ -38,6 +38,7 @@ type InvoiceResponse = {
     hasPayslip: boolean;
     paidAt: string | null;
     lotsTotal?: number;
+    gewerkeTotal?: number;
     donationsTotal?: number;
     donationPayment?: {
       channel: "mercy" | "wolfgang";
@@ -64,6 +65,13 @@ type InvoiceResponse = {
       kind: ItemKind;
       sponsor: Sponsor | null;
       handedOverAt: string | null;
+    }>;
+    gewerke?: Array<{
+      gewerkId: string;
+      projectTitle: string;
+      title: string;
+      amount: number;
+      kind: "gewerk";
     }>;
     donations?: Array<{
       needId: string;
@@ -318,142 +326,121 @@ export function InvoicePage() {
               <span className={`g-pay-status is-${inv.status}`}>
                 {paid ? `✓ ${t("inv.statusPaid")}` : inv.status === "payslip_uploaded" ? t("inv.statusSlip") : t("inv.statusUnpaid")}
               </span>
-              {(inv.donations?.length ?? 0) > 0 && inv.lines.length > 0 && (
-                <h2 className="g-receipt-h">{t("inv.lots")}</h2>
-              )}
-              <ul className="g-lines">
-                {inv.lines.map((l) => (
-                  <li key={l.itemId}>
-                    <span>
-                      {l.title}
-                      <small>
-                        {l.kind === "physical" ? t("bid.physical") : t("bid.voucher")}
-                        {l.handedOverAt ? ` · ${t("inv.handedOver")}` : ""}
-                      </small>
-                    </span>
-                    <strong>{fmt(l.amount)}</strong>
-                  </li>
-                ))}
-              </ul>
-              {inv.lines.length > 0 && (inv.donations?.length ?? 0) > 0 && (
-                <div className="g-subtotal">
-                  <span>{t("inv.lotsSub")}</span>
-                  <strong>{fmt(inv.lotsTotal ?? inv.lines.reduce((s, l) => s + l.amount, 0))}</strong>
-                </div>
-              )}
-              {(inv.donations?.length ?? 0) > 0 && (
-                <>
-                  <h2 className="g-receipt-h">{t("inv.donations")}</h2>
-                  <p className="g-muted g-small">{t("inv.receiptHint")}</p>
-                  <ul className="g-lines">
-                    {inv.donations!.map((d) => (
-                      <li key={d.needId}>
-                        <span>
-                          {d.title}
-                          <small>
-                            {t("inv.donationNote")}
-                            {d.beneficiary ? ` · ${d.beneficiary}` : ""}
-                          </small>
-                        </span>
-                        <strong>{fmt(d.amount)}</strong>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="g-subtotal">
-                    <span>{t("inv.donationsSub")}</span>
-                    <strong>{fmt(inv.donationsTotal ?? inv.donations!.reduce((s, d) => s + d.amount, 0))}</strong>
-                  </div>
-                </>
-              )}
-              <div className="g-due">
-                <span>{(inv.donations?.length ?? 0) > 0 ? t("inv.grand") : paid ? t("inv.paid") : t("inv.due")}</span>
-                <strong>{fmt(inv.total)}</strong>
-              </div>
-            </div>
-            {inv.lines.length > 0 && (
-              <div className="g-pay-method">
-                <span className="g-price-label">{t("inv.method")}</span>
-                <strong>{payMethodLabel(inv.paymentMethod, Boolean(pay?.promptpayPayload))}</strong>
-              </div>
-            )}
-
-            {inv.donationPayment && (
-              <section className="g-card g-donate-pay">
-                <h2>{t("inv.donatePay", { name: inv.donationPayment.displayName })}</h2>
-                <p className="g-muted">{t("inv.donateAmount", { amount: fmt(inv.donationPayment.donationsTotal) })}</p>
-                {inv.donationPayment.receiptNote && <p>{receiptCopy(inv.donationPayment.receiptNote)}</p>}
-                {inv.donationPayment.instructions && <p className="g-muted">{inv.donationPayment.instructions}</p>}
-                {inv.donationPayment.bankDetails && <p className="g-bank">{inv.donationPayment.bankDetails}</p>}
-                {inv.donationPayment.paymentLink && (
-                  <p><a href={inv.donationPayment.paymentLink}>{inv.donationPayment.paymentLink}</a></p>
-                )}
-                {(inv.donationPayment.promptpayPayload || inv.donationPayment.qrImageUrl) && (
-                  <div className="g-qr-wrap">
-                    {inv.donationPayment.promptpayPayload ? (
-                      <PromptPayQr payload={inv.donationPayment.promptpayPayload} label={inv.donationPayment.displayName} />
-                    ) : (
-                      <img className="g-qr" src={assetUrl(inv.donationPayment.qrImageUrl)} alt={inv.donationPayment.displayName} />
-                    )}
-                  </div>
-                )}
-                {inv.donationPayment.detailsMissing && <p className="g-info">{t("inv.channelMissing")}</p>}
-                {inv.donationPayment.needsReceipt && (
-                  <form className="g-card-ask" onSubmit={onReceipt}>
-                    <h2>{t("inv.receiptLabel")}</h2>
-                    <p className="g-muted">{t("inv.receiptHint")}</p>
-                    <label className="sr-only" htmlFor="g-receipt">{t("inv.receiptLabel")}</label>
-                    <input
-                      id="g-receipt"
-                      className="g-big-input"
-                      value={receiptName}
-                      onChange={(e) => setReceiptName(e.target.value)}
-                      placeholder={t("inv.receiptPlaceholder")}
-                      maxLength={200}
-                    />
-                    <label className="g-field-label" htmlFor="g-receipt-email">{t("inv.receiptEmail")}</label>
-                    <input
-                      id="g-receipt-email"
-                      className="g-big-input"
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@example.org"
-                      maxLength={200}
-                    />
-                    <button className="g-primary" disabled={savingReceipt}>{t("inv.receiptSaveBoth")}</button>
-                    {inv.receiptName && <p className="g-ok">{t("inv.receiptSaved", { name: inv.receiptName })}</p>}
-                  </form>
-                )}
-                {!paid && inv.lines.length === 0 && (
+              {(() => {
+                const hasLots = inv.lines.length > 0;
+                const hasGewerke = (inv.gewerke?.length ?? 0) > 0;
+                const hasDonations = (inv.donations?.length ?? 0) > 0;
+                const sectionsCount = Number(hasLots) + Number(hasGewerke) + Number(hasDonations);
+                const multiSection = sectionsCount > 1;
+                return (
                   <>
-                    <h2 className="g-slip-title">{t("inv.slipTitle")}</h2>
-                    <label className={`g-primary g-upload${uploading ? " is-busy" : ""}`}>
-                      <input type="file" accept="image/*,application/pdf" className="sr-only" onChange={onPayslip} disabled={uploading} />
-                      📷 {uploading ? t("inv.slipUploading") : inv.hasPayslip ? t("inv.slipReplace") : t("inv.slipButton")}
-                    </label>
+                    {hasLots && (
+                      <>
+                        {multiSection && <h2 className="g-receipt-h">{t("inv.lots")}</h2>}
+                        <ul className="g-lines">
+                          {inv.lines.map((l) => (
+                            <li key={l.itemId}>
+                              <span>
+                                {l.title}
+                                <small>
+                                  {l.kind === "physical" ? t("bid.physical") : t("bid.voucher")}
+                                  {l.handedOverAt ? ` · ${t("inv.handedOver")}` : ""}
+                                </small>
+                              </span>
+                              <strong>{fmt(l.amount)}</strong>
+                            </li>
+                          ))}
+                        </ul>
+                        {multiSection && (
+                          <div className="g-subtotal">
+                            <span>{t("inv.lotsSub")}</span>
+                            <strong>{fmt(inv.lotsTotal ?? inv.lines.reduce((s, l) => s + l.amount, 0))}</strong>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {hasGewerke && (
+                      <>
+                        <h2 className="g-receipt-h">{t("inv.gewerke")}</h2>
+                        <ul className="g-lines">
+                          {inv.gewerke!.map((g) => (
+                            <li key={g.gewerkId}>
+                              <span>
+                                {g.title}
+                                <small>
+                                  {t("inv.gewerkNote")}
+                                  {g.projectTitle ? ` · ${g.projectTitle}` : ""}
+                                </small>
+                              </span>
+                              <strong>{fmt(g.amount)}</strong>
+                            </li>
+                          ))}
+                        </ul>
+                        {multiSection && (
+                          <div className="g-subtotal">
+                            <span>{t("inv.gewerkeSub")}</span>
+                            <strong>{fmt(inv.gewerkeTotal ?? inv.gewerke!.reduce((s, g) => s + g.amount, 0))}</strong>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {hasDonations && (
+                      <>
+                        <h2 className="g-receipt-h">{t("inv.donations")}</h2>
+                        <p className="g-muted g-small">{t("inv.receiptHint")}</p>
+                        <ul className="g-lines">
+                          {inv.donations!.map((d) => (
+                            <li key={d.needId}>
+                              <span>
+                                {d.title}
+                                <small>
+                                  {t("inv.donationNote")}
+                                  {d.beneficiary ? ` · ${d.beneficiary}` : ""}
+                                </small>
+                              </span>
+                              <strong>{fmt(d.amount)}</strong>
+                            </li>
+                          ))}
+                        </ul>
+                        {multiSection && (
+                          <div className="g-subtotal">
+                            <span>{t("inv.donationsSub")}</span>
+                            <strong>{fmt(inv.donationsTotal ?? inv.donations!.reduce((s, d) => s + d.amount, 0))}</strong>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    <div className="g-due">
+                      <span>{multiSection ? t("inv.grand") : paid ? t("inv.paid") : t("inv.due")}</span>
+                      <strong>{fmt(inv.total)}</strong>
+                    </div>
                   </>
-                )}
-              </section>
-            )}
+                );
+              })()}
+            </div>
+            <div className="g-pay-method">
+              <span className="g-price-label">{t("inv.method")}</span>
+              <strong>{payMethodLabel(inv.paymentMethod, Boolean(pay?.promptpayPayload))}</strong>
+            </div>
 
             {emailFirst && emailCard}
 
-            {!paid && inv.lines.length > 0 && (
+            {!paid && inv.total > 0 && (
               <div className="g-card g-pay" id="pay">
-                <h2>{(inv.donations?.length ?? 0) > 0 ? t("inv.lotsPay") : t("inv.payTitle")}</h2>
+                <h2>{t("inv.payAllTitle")}</h2>
                 {pay?.payeeName && <p className="g-muted">{t("inv.payee", { name: pay.payeeName })}</p>}
                 <div className="g-qr-wrap" ref={qrWrap}>
                   {pay?.promptpayPayload ? (
-                    <PromptPayQr payload={pay.promptpayPayload} label={t("inv.payTitle")} />
+                    <PromptPayQr payload={pay.promptpayPayload} label={t("inv.payAllTitle")} />
                   ) : hostQrSrc ? (
-                    <img className="g-qr" src={hostQrSrc} alt={t("inv.payTitle")} />
+                    <img className="g-qr" src={hostQrSrc} alt={t("inv.payAllTitle")} />
                   ) : null}
                 </div>
                 {pay?.promptpayPayload || hostQrSrc ? (
                   <>
                     <p className="g-muted g-center">
-                      {(inv.donations?.length ?? 0) > 0
-                        ? t("inv.lotsPayNote", { amount: fmt(inv.lotsTotal ?? inv.lines.reduce((s, l) => s + l.amount, 0)) })
+                      {((inv.gewerke?.length ?? 0) > 0 || (inv.donations?.length ?? 0) > 0)
+                        ? t("inv.combinedPayNote", { amount: fmt(inv.total) })
                         : ccy === "THB"
                           ? t("inv.payHint")
                           : t("inv.payAmountNote", { amount: fmt(inv.total) })}
@@ -473,6 +460,37 @@ export function InvoicePage() {
                   📷 {uploading ? t("inv.slipUploading") : inv.hasPayslip ? t("inv.slipReplace") : t("inv.slipButton")}
                 </label>
               </div>
+            )}
+
+            {inv.donationPayment && inv.donationPayment.needsReceipt && (
+              <section className="g-card g-donate-pay">
+                <h2>{t("inv.receiptLabel")}</h2>
+                {inv.donationPayment.receiptNote && <p>{receiptCopy(inv.donationPayment.receiptNote)}</p>}
+                <form className="g-card-ask" onSubmit={onReceipt}>
+                  <p className="g-muted">{t("inv.receiptHint")}</p>
+                  <label className="sr-only" htmlFor="g-receipt">{t("inv.receiptLabel")}</label>
+                  <input
+                    id="g-receipt"
+                    className="g-big-input"
+                    value={receiptName}
+                    onChange={(e) => setReceiptName(e.target.value)}
+                    placeholder={t("inv.receiptPlaceholder")}
+                    maxLength={200}
+                  />
+                  <label className="g-field-label" htmlFor="g-receipt-email">{t("inv.receiptEmail")}</label>
+                  <input
+                    id="g-receipt-email"
+                    className="g-big-input"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.org"
+                    maxLength={200}
+                  />
+                  <button className="g-primary" disabled={savingReceipt}>{t("inv.receiptSaveBoth")}</button>
+                  {inv.receiptName && <p className="g-ok">{t("inv.receiptSaved", { name: inv.receiptName })}</p>}
+                </form>
+              </section>
             )}
 
             {!emailFirst && emailCard}

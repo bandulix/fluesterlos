@@ -50,7 +50,7 @@ export function registerInvoiceGuestRoutes(
       return {
         event: { id: event.id, code: event.code, title: event.title, status, currency },
         invoice: null,
-        message: "Nothing to pay — no winning bids or donations on your number.",
+        message: "Nothing to pay — no winning bids or pledges on your account.",
       };
     }
     const settings = await getHostSettings();
@@ -58,16 +58,18 @@ export function registerInvoiceGuestRoutes(
     const lotsTotal = data.invoice.lots_total == null
       ? money(data.lines.reduce((s, l) => s + money(l.amount), 0))
       : money(data.invoice.lots_total);
+    const gewerkeTotal = data.invoice.gewerke_total == null
+      ? money(data.gewerke.reduce((s, g) => s + money(g.amount), 0))
+      : money(data.invoice.gewerke_total);
     const donationsTotal = data.invoice.donations_total == null
       ? money(data.donations.reduce((s, l) => s + money(l.amount), 0))
       : money(data.invoice.donations_total);
     const total = money(data.invoice.total);
-    // Lots keep the existing PromptPay QR. When the guest also donated, that QR is only the lots subtotal.
-    const auctionAmount = donationsTotal > 0 ? lotsTotal : total;
+    // One combined PromptPay QR covering all won auction lots + Gewerke pledges + Fund-a-Need pledges.
     let promptpayPayloadStr: string | null = null;
-    if (settings.promptpay_id && auctionAmount > 0) {
+    if (settings.promptpay_id && total > 0) {
       try {
-        promptpayPayloadStr = promptPayPayload(settings.promptpay_id, currency === "THB" ? auctionAmount : undefined);
+        promptpayPayloadStr = promptPayPayload(settings.promptpay_id, currency === "THB" ? total : undefined);
       } catch {
         promptpayPayloadStr = null;
       }
@@ -107,6 +109,7 @@ export function registerInvoiceGuestRoutes(
         hasPayslip: Boolean(data.invoice.payslip_path),
         paidAt: data.invoice.paid_at ? new Date(data.invoice.paid_at).toISOString() : null,
         lotsTotal,
+        gewerkeTotal,
         donationsTotal,
         donationPayment,
         receiptName: (data.invoice.receipt_name as string | null) ?? (guest.receipt_name ?? null),
@@ -120,6 +123,13 @@ export function registerInvoiceGuestRoutes(
             ? { id: l.sponsor_id, name: l.sponsor_name, logoUrl: sponsorLogoUrl(l.sponsor_id, l.sponsor_logo_path) }
             : null,
           handedOverAt: l.handed_over_at ? new Date(l.handed_over_at).toISOString() : null,
+        })),
+        gewerke: data.gewerke.map((g) => ({
+          gewerkId: g.gewerk_id,
+          projectTitle: g.project_title,
+          title: g.title,
+          amount: money(g.amount),
+          kind: "gewerk" as const,
         })),
         donations: data.donations.map((d) => ({
           needId: d.need_id,

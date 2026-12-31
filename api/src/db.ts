@@ -134,10 +134,13 @@ export async function migrate() {
     ALTER TABLE items ADD COLUMN IF NOT EXISTS retail_value NUMERIC(12,2);
     ALTER TABLE items ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
 
-    -- Guests are keyed by phone (E.164) per event; email is optional (voucher delivery).
-    -- Older email-keyed guests keep their row and token; phone stays NULL until they add one.
+    -- Guests: mandatory first_name, surname, email on join; phone is optional/nullable.
     ALTER TABLE guests ADD COLUMN IF NOT EXISTS phone TEXT;
+    ALTER TABLE guests ALTER COLUMN phone DROP NOT NULL;
     ALTER TABLE guests ALTER COLUMN email DROP NOT NULL;
+    ALTER TABLE guests ADD COLUMN IF NOT EXISTS first_name TEXT;
+    ALTER TABLE guests ADD COLUMN IF NOT EXISTS surname TEXT;
+    ALTER TABLE guests ADD COLUMN IF NOT EXISTS display_name TEXT;
     ALTER TABLE guests DROP CONSTRAINT IF EXISTS guests_event_id_email_key;
     CREATE UNIQUE INDEX IF NOT EXISTS guests_event_phone_uq ON guests (event_id, phone) WHERE phone IS NOT NULL;
     CREATE INDEX IF NOT EXISTS guests_event_email_idx ON guests (event_id, lower(email));
@@ -213,6 +216,16 @@ export async function migrate() {
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS receipt_name TEXT;
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS lots_total NUMERIC(12,2);
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS donations_total NUMERIC(12,2);
+    ALTER TABLE invoices ADD COLUMN IF NOT EXISTS gewerke_total NUMERIC(12,2);
+
+    CREATE TABLE IF NOT EXISTS invoice_gewerke (
+      invoice_id UUID NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+      gewerk_id UUID NOT NULL REFERENCES gewerke(id) ON DELETE CASCADE,
+      project_title TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      amount NUMERIC(12,2) NOT NULL,
+      PRIMARY KEY (invoice_id, gewerk_id)
+    );
 
     CREATE TABLE IF NOT EXISTS needs (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

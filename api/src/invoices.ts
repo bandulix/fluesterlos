@@ -10,6 +10,19 @@ function httpError(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode });
 }
 
+/** Pure sum helper for combining won auction lots, Gewerke pledges, and Fund-a-Need donations. */
+export function computeCombinedInvoiceTotals(opts: {
+  lots: Array<{ amount: number | string }>;
+  gewerke: Array<{ amount: number | string }>;
+  donations: Array<{ amount: number | string }>;
+}) {
+  const lotsTotal = money(opts.lots.reduce((s, l) => s + money(l.amount), 0));
+  const gewerkeTotal = money(opts.gewerke.reduce((s, g) => s + money(g.amount), 0));
+  const donationsTotal = money(opts.donations.reduce((s, d) => s + money(d.amount), 0));
+  const total = money(lotsTotal + gewerkeTotal + donationsTotal);
+  return { lotsTotal, gewerkeTotal, donationsTotal, total };
+}
+
 /** Invoices only exist for final results: the auction must be closed. */
 export async function assertEventClosed(eventId: string) {
   const { rows } = await pool.query("SELECT starts_at, ends_at FROM events WHERE id = $1", [eventId]);
@@ -21,9 +34,12 @@ export async function assertEventClosed(eventId: string) {
 }
 
 /**
- * Create/refresh one invoice per winning guest (sum of final winning bids).
+ * Create/refresh one combined invoice per guest covering:
+ *  - all won auction lots,
+ *  - all School Building Gewerke pledges,
+ *  - all Fund-a-Need pledges.
  * Only runs once the auction is closed. Paid invoices are never touched; unpaid invoices
- * of guests who no longer win anything (e.g. created by an older version mid-auction) are removed.
+ * of guests who no longer owe anything are removed.
  */
 export async function ensureInvoicesForEvent(eventId: string) {
   await assertEventClosed(eventId);
@@ -56,15 +72,26 @@ export async function ensureInvoicesForEvent(eventId: string) {
       [eventId],
     );
 
+    const gewerkRows = await client.query(
+      `SELECT gw.id AS gewerk_id, pr.title AS project_title, gw.title, pl.guest_id, SUM(pl.amount) AS amount
+       FROM project_pledges pl
+       JOIN gewerke gw ON gw.id = pl.gewerk_id
+       JOIN projects pr ON pr.id = gw.project_id
+       WHERE pr.event_id = $1 AND pl.payment_status <> 'void'
+       GROUP BY gw.id, pr.title, gw.title, pl.guest_id`,
+      [eventId],
+    );
+
     type Bag = {
       lots: Array<{ item_id: string; item_title: string; amount: number; voucher_pdf_path: string | null }>;
       donations: Array<{ need_id: string; title: string; beneficiary: string; amount: number }>;
+      gewerke: Array<{ gewerk_id: string; project_title: string; title: string; amount: number }>;
     };
     const byGuest = new Map<string, Bag>();
     const bagFor = (gid: string): Bag => {
       const existing = byGuest.get(gid);
       if (existing) return existing;
-      const created: Bag = { lots: [], donations: [] };
+      const created: Bag = { lots: [], donations: [], gewerke: [] };
       byGuest.set(gid, created);
       return created;
     };
@@ -84,6 +111,14 @@ export async function ensureInvoicesForEvent(eventId: string) {
         amount: money(row.amount),
       });
     }
+    for (const row of gewerkRows.rows) {
+      bagFor(row.guest_id as string).gewerke.push({
+        gewerk_id: row.gewerk_id,
+        project_title: row.project_title ?? "",
+        title: row.title,
+        amount: money(row.amount),
+      });
+    }
 
     await client.query(
       `DELETE FROM invoices
@@ -92,9 +127,7 @@ export async function ensureInvoicesForEvent(eventId: string) {
     );
 
     for (const [guestId, bag] of byGuest) {
-      const lotsTotal = money(bag.lots.reduce((s, l) => s + l.amount, 0));
-      const donationsTotal = money(bag.donations.reduce((s, l) => s + l.amount, 0));
-      const total = money(lotsTotal + donationsTotal);
+      const { lotsTotal, gewerkeTotal, donationsTotal, total } = computeCombinedInvoiceTotals(bag);
       const existing = await client.query(
         "SELECT id, status FROM invoices WHERE event_id = $1 AND guest_id = $2",
         [eventId, guestId],
@@ -105,20 +138,21 @@ export async function ensureInvoicesForEvent(eventId: string) {
       if (existing.rows[0]) {
         invoiceId = existing.rows[0].id;
         await client.query(
-          `UPDATE invoices SET total = $1, lots_total = $2, donations_total = $3,
-             receipt_name = COALESCE(invoices.receipt_name, (SELECT receipt_name FROM guests WHERE id = $4)),
+          `UPDATE invoices SET total = $1, lots_total = $2, donations_total = $3, gewerke_total = $4,
+             receipt_name = COALESCE(invoices.receipt_name, (SELECT receipt_name FROM guests WHERE id = $5)),
              status = CASE WHEN status = 'payslip_uploaded' THEN status ELSE 'unpaid' END
-           WHERE id = $5`,
-          [total, lotsTotal, donationsTotal, guestId, invoiceId],
+           WHERE id = $6`,
+          [total, lotsTotal, donationsTotal, gewerkeTotal, guestId, invoiceId],
         );
         await client.query("DELETE FROM invoice_lines WHERE invoice_id = $1", [invoiceId]);
         await client.query("DELETE FROM invoice_donations WHERE invoice_id = $1", [invoiceId]);
+        await client.query("DELETE FROM invoice_gewerke WHERE invoice_id = $1", [invoiceId]);
       } else {
         const ins = await client.query(
-          `INSERT INTO invoices (event_id, guest_id, total, lots_total, donations_total, status, receipt_name)
-           VALUES ($1, $2, $3, $4, $5, 'unpaid', (SELECT receipt_name FROM guests WHERE id = $2))
+          `INSERT INTO invoices (event_id, guest_id, total, lots_total, donations_total, gewerke_total, status, receipt_name)
+           VALUES ($1, $2, $3, $4, $5, $6, 'unpaid', (SELECT receipt_name FROM guests WHERE id = $2))
            RETURNING id`,
-          [eventId, guestId, total, lotsTotal, donationsTotal],
+          [eventId, guestId, total, lotsTotal, donationsTotal, gewerkeTotal],
         );
         invoiceId = ins.rows[0].id;
       }
@@ -137,6 +171,15 @@ export async function ensureInvoicesForEvent(eventId: string) {
            ON CONFLICT (invoice_id, need_id) DO UPDATE
              SET amount = EXCLUDED.amount, title = EXCLUDED.title, beneficiary = EXCLUDED.beneficiary`,
           [invoiceId, line.need_id, line.title, line.beneficiary, line.amount],
+        );
+      }
+      for (const line of bag.gewerke) {
+        await client.query(
+          `INSERT INTO invoice_gewerke (invoice_id, gewerk_id, project_title, title, amount)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (invoice_id, gewerk_id) DO UPDATE
+             SET amount = EXCLUDED.amount, project_title = EXCLUDED.project_title, title = EXCLUDED.title`,
+          [invoiceId, line.gewerk_id, line.project_title, line.title, line.amount],
         );
       }
     }
@@ -169,12 +212,27 @@ export type InvoiceDonationRow = {
   amount: string | number;
 };
 
+export type InvoiceGewerkRow = {
+  gewerk_id: string;
+  project_title: string;
+  title: string;
+  amount: string | number;
+};
+
 async function donationRows(invoiceId: string): Promise<InvoiceDonationRow[]> {
   const { rows } = await pool.query(
     `SELECT need_id, title, beneficiary, amount FROM invoice_donations WHERE invoice_id = $1 ORDER BY title`,
     [invoiceId],
   );
   return rows as InvoiceDonationRow[];
+}
+
+async function gewerkRows(invoiceId: string): Promise<InvoiceGewerkRow[]> {
+  const { rows } = await pool.query(
+    `SELECT gewerk_id, project_title, title, amount FROM invoice_gewerke WHERE invoice_id = $1 ORDER BY project_title, title`,
+    [invoiceId],
+  );
+  return rows as InvoiceGewerkRow[];
 }
 
 export type InvoiceLineRow = {
@@ -195,7 +253,8 @@ export type InvoiceLineRow = {
 export async function getGuestInvoice(eventId: string, guestId: string) {
   await ensureInvoicesForEvent(eventId);
   const inv = await pool.query(
-    `SELECT inv.*, g.name AS guest_name, g.email AS guest_email, g.phone AS guest_phone
+    `SELECT inv.*, g.name AS guest_name, g.first_name AS guest_first_name, g.surname AS guest_surname,
+            g.email AS guest_email, g.phone AS guest_phone
      FROM invoices inv
      JOIN guests g ON g.id = inv.guest_id
      WHERE inv.event_id = $1 AND inv.guest_id = $2`,
@@ -204,30 +263,44 @@ export async function getGuestInvoice(eventId: string, guestId: string) {
   const invoice = inv.rows[0];
   if (!invoice) return null;
   const lines = await pool.query(LINE_SELECT, [invoice.id]);
-  return { invoice, lines: lines.rows as InvoiceLineRow[], donations: await donationRows(invoice.id) };
+  return {
+    invoice,
+    lines: lines.rows as InvoiceLineRow[],
+    donations: await donationRows(invoice.id),
+    gewerke: await gewerkRows(invoice.id),
+  };
 }
 
 export async function listEventInvoices(eventId: string) {
   await ensureInvoicesForEvent(eventId);
   const { rows } = await pool.query(
-    `SELECT inv.*, g.name AS guest_name, g.email AS guest_email, g.phone AS guest_phone
+    `SELECT inv.*, g.name AS guest_name, g.first_name AS guest_first_name, g.surname AS guest_surname,
+            g.email AS guest_email, g.phone AS guest_phone
      FROM invoices inv
      JOIN guests g ON g.id = inv.guest_id
      WHERE inv.event_id = $1
-     ORDER BY g.name`,
+     ORDER BY
+       CASE inv.status WHEN 'payslip_uploaded' THEN 0 WHEN 'unpaid' THEN 1 ELSE 2 END,
+       lower(g.name)`,
     [eventId],
   );
   const result = [];
   for (const invoice of rows) {
     const lines = await pool.query(LINE_SELECT, [invoice.id]);
-    result.push({ invoice, lines: lines.rows as InvoiceLineRow[], donations: await donationRows(invoice.id) });
+    result.push({
+      invoice,
+      lines: lines.rows as InvoiceLineRow[],
+      donations: await donationRows(invoice.id),
+      gewerke: await gewerkRows(invoice.id),
+    });
   }
   return result;
 }
 
 async function loadInvoice(invoiceId: string) {
   const { rows } = await pool.query(
-    `SELECT inv.*, g.name AS guest_name, g.email AS guest_email, g.phone AS guest_phone,
+    `SELECT inv.*, g.name AS guest_name, g.first_name AS guest_first_name, g.surname AS guest_surname,
+            g.email AS guest_email, g.phone AS guest_phone,
             e.title AS event_title, e.currency
      FROM invoices inv
      JOIN guests g ON g.id = inv.guest_id
@@ -275,6 +348,13 @@ export async function markInvoicePaid(
        WHERE id = $1`,
       [invoiceId, opts.method, opts.hostEmail ?? null, route?.channel ?? null, route?.source ?? null],
     );
+    await client.query(
+      `UPDATE project_pledges pl SET payment_status = 'paid'
+       FROM gewerke gw
+       JOIN projects pr ON pr.id = gw.project_id
+       WHERE pl.gewerk_id = gw.id AND pr.event_id = $1 AND pl.guest_id = $2 AND pl.payment_status <> 'void'`,
+      [invoice.event_id, invoice.guest_id],
+    );
     await client.query("COMMIT");
     return { alreadyPaid: false };
   } catch (e) {
@@ -295,7 +375,7 @@ export type EmailStatus =
 
 /**
  * Sends the winner's confirmation email for a paid invoice: voucher items get their PDF
- * attached, physical items say "collect at the desk". Mixed wins are one email.
+ * attached, physical items say "collect at the desk". Mixed wins & pledges are one email.
  * Not sent (status says why) if the guest has no email, SMTP is missing, or a voucher PDF is missing.
  */
 export async function sendWinnerEmail(invoiceId: string, opts: { force?: boolean } = {}) {
@@ -312,6 +392,7 @@ export async function sendWinnerEmail(invoiceId: string, opts: { force?: boolean
 
   const currency = parseCurrency(invoice.currency);
   const donations = await donationRows(invoiceId);
+  const gewerke = await gewerkRows(invoiceId);
   const attachments = [];
   for (const line of lines) {
     if (line.kind !== "voucher" || !line.voucher_pdf_path) continue;
@@ -327,12 +408,20 @@ export async function sendWinnerEmail(invoiceId: string, opts: { force?: boolean
       return `- ${l.title}${sponsor}: ${formatMoney(l.amount, currency)} — ${how}`;
     })
     .join("\n");
+  const gewerkText = gewerke
+    .map(
+      (g) =>
+        `- School Building (${g.project_title ? `${g.project_title} · ` : ""}${g.title}): ${formatMoney(g.amount, currency)}`,
+    )
+    .join("\n");
   const donationText = donations
     .map(
       (d) =>
         `- Donation: ${d.title}${d.beneficiary ? ` (${d.beneficiary})` : ""}: ${formatMoney(d.amount, currency)} — no item delivered`,
     )
     .join("\n");
+
+  const summaryBlocks = [itemLines, gewerkText, donationText].filter(Boolean).join("\n");
 
   await sendMail({
     to: invoice.guest_email,
@@ -341,15 +430,15 @@ export async function sendWinnerEmail(invoiceId: string, opts: { force?: boolean
       `Hi ${invoice.guest_name},\n\n` +
       `Thank you! We received your payment for "${invoice.event_title}" ` +
       `(total ${formatMoney(invoice.total, currency)}).\n\n` +
-      `${itemLines}${donationText ? `\n${donationText}` : ""}\n\n` +
-      (donations.length
-        ? `Donations are gifts to the charity (nothing is handed over). This note can support a donation receipt`
+      `${summaryBlocks}\n\n` +
+      (donations.length || gewerke.length
+        ? `Donations & school building pledges support the charity directly (nothing is handed over). This note can support a donation receipt`
           + `${invoice.receipt_name ? ` in the name of ${invoice.receipt_name}` : ""}.\n\n`
         : "") +
       (physical.length
         ? `Please collect your item${physical.length > 1 ? "s" : ""} at the desk — bring this email or your phone.\n\n`
         : "") +
-      `— FlüsterLos\n`,
+      `— Thai.GER Supporters Bangkok · FlüsterLos\n`,
     attachments,
   });
   await pool.query("UPDATE invoices SET vouchers_emailed_at = now() WHERE id = $1", [invoiceId]);

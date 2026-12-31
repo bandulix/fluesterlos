@@ -1,48 +1,41 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { FormEvent, useEffect, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, assetUrl, getGuestToken, GuestMe, LivePayload, setGuestToken } from "../lib/api";
-import { formatPhoneInput, phoneLooksComplete } from "../lib/phoneInput";
-import { clearPendingJoin, loadPendingJoin, savePendingJoin } from "../lib/pendingJoin";
+import { JoinFieldErrors, resolvePostJoinPath, validateJoinForm } from "../lib/joinLogic";
 import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
 import { BrandFooter } from "../components/BrandFooter";
 import { formatInZone } from "../lib/time";
 import { plural, t } from "../i18n";
 import { LangSwitch } from "../guest/LangSwitch";
-import { OtpBoxes } from "../guest/OtpBoxes";
 import "../guest/guest.css";
 
-type JoinResponse =
-  | { guest: { token: string } }
-  | { verificationRequired: true; phone: string; delivery: "email" | "desk"; maskedEmail: string | null; resendInSeconds: number };
+type JoinResponse = { guest: { token: string } };
 
 /**
- * One screen: phone number + "Start bidding". No name, no email, no sign-up.
- * A code is asked only when this number is already bidding on another phone.
+ * One screen: mandatory First Name, Surname, and Email Address + "Start bidding".
+ * Immediate participation with NO confirmation email and NO 6-digit code gate.
+ * Preserves table-QR deep links (?item=... / ?gewerk=...) across joining.
  */
 export function JoinPage() {
   const { code = "" } = useParams();
   const nav = useNavigate();
-  // Coming back from the mail app / the desk restores the code step instead of an empty form.
-  const [pending] = useState(() => loadPendingJoin(code));
-  const [phone, setPhone] = useState(pending?.phone ?? "");
+  const location = useLocation();
+  const postJoinTarget = resolvePostJoinPath(code, location.search);
+
+  const [firstName, setFirstName] = useState("");
+  const [surname, setSurname] = useState("");
+  const [email, setEmail] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<JoinFieldErrors>({});
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
-  const [hint, setHint] = useState(false);
   const [event, setEvent] = useState<LivePayload | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const [step, setStep] = useState<"phone" | "code">(pending ? "code" : "phone");
-  const [otp, setOtp] = useState("");
   const [busy, setBusy] = useState(false);
-  const [delivery, setDelivery] = useState<{ via: "email" | "desk"; email: string | null } | null>(
-    pending ? { via: pending.via, email: pending.email } : null,
-  );
-  const verifying = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     if (getGuestToken(code)) {
-      nav(`/e/${code}/bid`, { replace: true });
+      nav(postJoinTarget, { replace: true });
       return;
     }
     // Still signed in via cookie (e.g. storage cleared, or opened from the home screen)? Go straight in.
@@ -51,7 +44,7 @@ export function JoinPage() {
         if (cancelled) return;
         if (me.guest?.token) {
           setGuestToken(code, me.guest.token);
-          nav(`/e/${code}/bid`, { replace: true });
+          nav(postJoinTarget, { replace: true });
         }
       })
       .catch(() => undefined);
@@ -65,68 +58,41 @@ export function JoinPage() {
     return () => {
       cancelled = true;
     };
-  }, [code, nav]);
+  }, [code, nav, postJoinTarget]);
 
-  function done(token: string) {
-    clearPendingJoin(code);
-    setGuestToken(code, token);
-    nav(`/e/${code}/bid`, { replace: true });
-  }
-
-  async function requestJoin(): Promise<"joined" | { resendInSeconds: number }> {
-    const res = await api<JoinResponse>(`/api/events/${code}/join`, { method: "POST", body: JSON.stringify({ phone }) });
-    if ("guest" in res) {
-      done(res.guest.token);
-      return "joined";
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setError(null);
+    const check = validateJoinForm({ firstName, surname, email });
+    if (!check.ok) {
+      setFieldErrors(check.errors);
+      const firstBad = check.errors.firstName
+        ? "g-first-name"
+        : check.errors.surname
+          ? "g-surname"
+          : "g-email";
+      document.getElementById(firstBad)?.focus();
+      return;
     }
-    setDelivery({ via: res.delivery, email: res.maskedEmail });
-    savePendingJoin(code, { phone, via: res.delivery, email: res.maskedEmail });
-    setStep("code");
-    return { resendInSeconds: res.resendInSeconds };
-  }
-
-  async function resend() {
-    const via = delivery?.via;
-    const r = await requestJoin();
-    if (r === "joined") return;
-    // The server hands out a fresh code at most once a minute; within that minute the last one is still valid.
-    const fresh = r.resendInSeconds >= 60;
-    if (via === "email") setInfo(fresh ? t("code.resentEmail") : t("code.recentEmail", { n: r.resendInSeconds }));
-    else setInfo(fresh ? t("code.resentDesk") : t("code.recentDesk"));
-  }
-
-  function otherNumber() {
-    clearPendingJoin(code);
-    setStep("phone");
-    setOtp("");
-    setError(null);
-    setInfo(null);
-  }
-
-  async function run(fn: () => Promise<unknown>) {
-    setError(null);
-    setInfo(null);
+    setFieldErrors({});
     setBusy(true);
     try {
-      await fn();
+      const res = await api<JoinResponse>(`/api/events/${code}/join`, {
+        method: "POST",
+        body: JSON.stringify({
+          firstName: check.firstName,
+          surname: check.surname,
+          email: check.email,
+        }),
+      });
+      setGuestToken(code, res.guest.token);
+      nav(postJoinTarget, { replace: true });
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
-  }
-
-  async function verify(value: string) {
-    if (verifying.current) return;
-    verifying.current = true;
-    await run(async () => {
-      const res = await api<{ guest: { token: string } }>(`/api/events/${code}/join/verify`, {
-        method: "POST",
-        body: JSON.stringify({ phone, code: value }),
-      });
-      done(res.guest.token);
-    });
-    verifying.current = false;
   }
 
   const hero = event?.items.find((it) => it.photoUrl)?.photoUrl;
@@ -157,46 +123,6 @@ export function JoinPage() {
     );
   }
 
-  if (step === "code") {
-    return (
-      <section className="g-page g-join">
-        {topBar}
-        <div className="g-join-card is-code">
-          <p className="g-kicker">{brand.name}</p>
-          <h1 className="g-join-title">{t("code.title")}</h1>
-          <p className="g-join-text">
-            {delivery?.via === "email" && delivery.email ? t("code.introEmail", { email: delivery.email }) : t("code.introDesk")}
-          </p>
-          {delivery?.via === "email" && <p className="g-muted">{t("code.deskAlso")}</p>}
-          <form
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              if (otp.length === 6) verify(otp);
-            }}
-          >
-            <p className="g-field-label" id="g-otp-label">{t("code.label")}</p>
-            <OtpBoxes value={otp} onChange={setOtp} onComplete={(v) => verify(v)} disabled={busy} />
-            <button className="g-primary" disabled={busy || otp.length !== 6}>
-              {busy ? t("join.starting") : t("code.continue")}
-            </button>
-          </form>
-          {error && <p className="g-error" role="alert">{error}</p>}
-          {info && <p className="g-ok" role="status">{info}</p>}
-          <div className="g-join-links">
-            <button type="button" className="g-link" disabled={busy} onClick={() => run(resend)}>
-              {delivery?.via === "email" ? t("code.resendEmail") : t("code.resendDesk")}
-            </button>
-            <button type="button" className="g-link" disabled={busy} onClick={otherNumber}>
-              {t("code.otherNumber")}
-            </button>
-          </div>
-        </div>
-        <BrandFooter variant="guest" />
-      </section>
-    );
-  }
-
-  const ready = phoneLooksComplete(phone);
   return (
     <section className="g-page g-join">
       {topBar}
@@ -214,39 +140,93 @@ export function JoinPage() {
             <span>{formatInZone(event.event.startsAt, event.event.timezone || "Asia/Bangkok")}</span>
           </div>
         )}
-        <form
-          onSubmit={(e: FormEvent) => {
-            e.preventDefault();
-            if (busy) return;
-            if (!ready) {
-              // The button always looks tappable; an incomplete number gets a gentle inline hint instead.
-              setHint(true);
-              document.getElementById("g-phone")?.focus();
-              return;
-            }
-            run(requestJoin);
-          }}
-        >
-          <label className="g-field-label" htmlFor="g-phone">{t("join.phoneLabel")}</label>
-          <input
-            id="g-phone"
-            className="g-big-input"
-            type="tel"
-            inputMode="tel"
-            autoComplete="tel"
-            enterKeyHint="go"
-            value={phone}
-            placeholder={t("join.phonePlaceholder")}
-            onChange={(e) => {
-              setPhone(formatPhoneInput(e.target.value));
-              setHint(false);
-            }}
-            aria-describedby="g-phone-hint"
-            aria-invalid={hint || undefined}
-          />
-          <p id="g-phone-hint" className={hint ? "g-hint-warn g-small" : "g-muted g-small"} role={hint ? "alert" : undefined}>
-            {hint ? t("join.needFullNumber") : t("join.phoneHint")}
-          </p>
+        <p className="g-muted g-small">{t("join.requiredNote")}</p>
+        <form onSubmit={onSubmit} noValidate className="g-join-fields">
+          <div>
+            <label className="g-field-label" htmlFor="g-first-name">
+              {t("join.firstNameLabel")} <span className="g-field-req" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="g-first-name"
+              className="g-big-input g-text-input"
+              type="text"
+              autoComplete="given-name"
+              enterKeyHint="next"
+              required
+              maxLength={80}
+              value={firstName}
+              placeholder={t("join.firstNamePlaceholder")}
+              onChange={(e) => {
+                setFirstName(e.target.value);
+                if (fieldErrors.firstName) setFieldErrors((prev) => ({ ...prev, firstName: undefined }));
+              }}
+              aria-invalid={Boolean(fieldErrors.firstName) || undefined}
+              aria-describedby={fieldErrors.firstName ? "g-first-name-err" : undefined}
+            />
+            {fieldErrors.firstName && (
+              <p id="g-first-name-err" className="g-hint-warn g-small" role="alert">
+                {t("join.firstNameRequired")}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="g-field-label" htmlFor="g-surname">
+              {t("join.surnameLabel")} <span className="g-field-req" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="g-surname"
+              className="g-big-input g-text-input"
+              type="text"
+              autoComplete="family-name"
+              enterKeyHint="next"
+              required
+              maxLength={80}
+              value={surname}
+              placeholder={t("join.surnamePlaceholder")}
+              onChange={(e) => {
+                setSurname(e.target.value);
+                if (fieldErrors.surname) setFieldErrors((prev) => ({ ...prev, surname: undefined }));
+              }}
+              aria-invalid={Boolean(fieldErrors.surname) || undefined}
+              aria-describedby={fieldErrors.surname ? "g-surname-err" : undefined}
+            />
+            {fieldErrors.surname && (
+              <p id="g-surname-err" className="g-hint-warn g-small" role="alert">
+                {t("join.surnameRequired")}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="g-field-label" htmlFor="g-email">
+              {t("join.emailLabel")} <span className="g-field-req" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="g-email"
+              className="g-big-input g-text-input"
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              enterKeyHint="go"
+              required
+              maxLength={200}
+              value={email}
+              placeholder={t("join.emailPlaceholder")}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
+              }}
+              aria-invalid={Boolean(fieldErrors.email) || undefined}
+              aria-describedby={fieldErrors.email ? "g-email-err" : undefined}
+            />
+            {fieldErrors.email && (
+              <p id="g-email-err" className="g-hint-warn g-small" role="alert">
+                {fieldErrors.email === "invalid" ? t("join.emailInvalid") : t("join.emailRequired")}
+              </p>
+            )}
+          </div>
+
           <button className="g-primary" disabled={busy}>
             {busy ? t("join.starting") : t("join.start")}
           </button>

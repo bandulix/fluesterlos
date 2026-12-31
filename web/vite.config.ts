@@ -7,6 +7,7 @@ import { BUILD_ID, versionFilePlugin } from "./buildId";
 
 export default defineConfig({
   define: { __BUILD_ID__: JSON.stringify(BUILD_ID) },
+  esbuild: { sourcemap: false },
   plugins: [react(), VitePWA(pwaOptions), cacheHeadersPlugin(), versionFilePlugin(BUILD_ID)],
   server: {
     port: 5173,

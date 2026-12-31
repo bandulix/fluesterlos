@@ -186,4 +186,123 @@ describe("invoices after close", () => {
     expect(mailbox.sent[0].to).toBe("a@example.org");
     expect(mailbox.sent[0].attachments).toHaveLength(1);
   });
+
+  it("combines won auction lots, Gewerke pledges, and Fund-a-Need pledges into one PromptPay total", async () => {
+    await app.inject({
+      method: "PUT",
+      url: "/api/host/settings",
+      headers: { cookie },
+      payload: { promptpayId: "0891112222", payeeName: "Thai.GER Supporters" },
+    });
+    const { code, eventId, items } = await setup();
+    const seeded = await app.inject({
+      method: "POST",
+      url: `/api/host/events/${code}/projects/example`,
+      headers: { cookie },
+    });
+    const gewerkId = seeded.json().live.projects[0].gewerke[0].id as string;
+    const needRes = await app.inject({
+      method: "POST",
+      url: `/api/host/events/${code}/needs`,
+      headers: { cookie },
+      payload: {
+        title: "School lunches",
+        targetAmount: 50000,
+        minPledge: 500,
+        suggestedAmounts: [1000, 5000],
+      },
+    });
+    const needId = needRes.json().id as string;
+
+    const joinRes = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/join`,
+      payload: { firstName: "Suda", surname: "Chai", email: "suda@example.org" },
+    });
+    expect(joinRes.statusCode).toBe(200);
+    const guestToken = joinRes.json().guest.token as string;
+
+    expect((await bid(app, code, guestToken, items[0].id, 1500)).statusCode).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/events/${code}/gewerke/${gewerkId}/pledges`,
+          headers: { "x-guest-token": guestToken },
+          payload: { mode: "partial", amount: 5000 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/events/${code}/pledges`,
+          headers: { "x-guest-token": guestToken },
+          payload: { needId, amount: 1000 },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    await closeEvent(eventId);
+
+    const invRes = await guestInvoice(code, guestToken);
+    expect(invRes.statusCode).toBe(200);
+    const body = invRes.json();
+    expect(body.invoice).toMatchObject({
+      lotsTotal: 1500,
+      gewerkeTotal: 5000,
+      donationsTotal: 1000,
+      total: 7500,
+    });
+    expect(body.invoice.gewerke).toHaveLength(1);
+    expect(body.payment.promptpayPayload).toContain("7500.00");
+
+    // Upload slip and check host summary highlights slip awaiting review
+    expect((await uploadPayslip(code, guestToken)).statusCode).toBe(200);
+    const hostRes = await app.inject({ method: "GET", url: `/api/host/events/${code}/invoices`, headers: { cookie } });
+    expect(hostRes.json().summary.slipsAwaitingReview).toBe(1);
+    expect(hostRes.json().invoices[0]).toMatchObject({
+      guestName: "Suda Chai",
+      guestEmail: "suda@example.org",
+      guestPhone: null,
+      status: "payslip_uploaded",
+      total: 7500,
+    });
+  });
+
+  it("generates valid A4 table PDFs for single items, single Gewerke, and the full event pack", async () => {
+    const { code, items } = await setup();
+    const seeded = await app.inject({
+      method: "POST",
+      url: `/api/host/events/${code}/projects/example`,
+      headers: { cookie },
+    });
+    const gewerkId = seeded.json().live.projects[0].gewerke[0].id as string;
+
+    const singleItem = await app.inject({
+      method: "GET",
+      url: `/api/host/events/${code}/items/${items[0].id}/table-pdf`,
+      headers: { cookie },
+    });
+    expect(singleItem.statusCode).toBe(200);
+    expect(singleItem.headers["content-type"]).toContain("application/pdf");
+    expect(singleItem.rawPayload.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    const singleGewerk = await app.inject({
+      method: "GET",
+      url: `/api/host/events/${code}/gewerke/${gewerkId}/table-pdf`,
+      headers: { cookie },
+    });
+    expect(singleGewerk.statusCode).toBe(200);
+    expect(singleGewerk.rawPayload.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    const allPack = await app.inject({
+      method: "GET",
+      url: `/api/host/events/${code}/table-pdfs`,
+      headers: { cookie },
+    });
+    expect(allPack.statusCode).toBe(200);
+    expect(allPack.rawPayload.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+  });
 });

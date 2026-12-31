@@ -16,6 +16,7 @@ import { publicRecognition } from "./recognition.js";
 import { loadPaddle } from "./paddle.js";
 import { listPublicProjects } from "./projects.js";
 import { registerProjectRoutes } from "./projectRoutes.js";
+import { registerTablePdfRoutes } from "./tablePdf.js";
 import { registerSponsorRoutes, sponsorLogoUrl, upsertSponsor } from "./sponsors.js";
 import { defaultEventTimeZone, isValidTimeZone, parseInstant } from "./eventTime.js";
 import { registerEventControlRoutes, rescheduleEvent } from "./eventControls.js";
@@ -576,6 +577,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   registerItemImportRoutes(app, { codeOf, getEventByCode, buildLivePayload, requireHost });
   registerNeedRoutes(app, { codeOf, getEventByCode, buildLivePayload, requireHost });
   registerProjectRoutes(app, { codeOf, getEventByCode, buildLivePayload, requireHost });
+  registerTablePdfRoutes(app, { codeOf, getEventByCode, requireHost, publicUrl: PUBLIC_URL });
 
   app.setErrorHandler((err, _req, reply) => {
     const e = err as Error & { statusCode?: number };

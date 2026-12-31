@@ -105,9 +105,10 @@ export function HostPage() {
   const [sponsors, setSponsors] = useState<HostSponsor[]>([]);
   const [guests, setGuests] = useState<HostGuest[]>([]);
   const [hosts, setHosts] = useState<HostAccount[]>([]);
+  const [guestFirstName, setGuestFirstName] = useState("");
+  const [guestSurname, setGuestSurname] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
-  const [guestName, setGuestName] = useState("");
   const [hostEmail, setHostEmail] = useState("");
   const [hostPassword, setHostPassword] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
@@ -463,13 +464,19 @@ export function HostPage() {
     try {
       await api(`/api/host/events/${live.event.code}/guests`, {
         method: "POST",
-        body: JSON.stringify({ phone: guestPhone, name: guestName, email: guestEmail }),
+        body: JSON.stringify({
+          firstName: guestFirstName,
+          surname: guestSurname,
+          email: guestEmail,
+          phone: guestPhone || undefined,
+        }),
       });
+      setGuestFirstName("");
+      setGuestSurname("");
       setGuestPhone("");
       setGuestEmail("");
-      setGuestName("");
       await loadGuests(live.event.code);
-      setNote("Guest saved by phone.");
+      setNote("Guest saved.");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -647,21 +654,21 @@ export function HostPage() {
 
       <div className="card">
         <h2>Users</h2>
-        <p className="muted">Guests are identified by mobile number; name and email are optional.</p>
+        <p className="muted">Guests join with their first name, surname, and email address (phone is optional).</p>
         {live && (
           <>
             <h3>Guests — {live.event.title}</h3>
             {guests.length === 0 ? (
-              <p className="muted">None yet. They appear when they join, or add them by phone.</p>
+              <p className="muted">None yet. They appear when they join, or add them below.</p>
             ) : (
               <ul className="auction-list">
                 {guests.map((g) => (
                   <li key={g.id} className="auction-row">
                     <span className="auction-meta">
-                      <strong>{g.phone ?? g.email}</strong>
+                      <strong>{g.name}</strong>
                       <span className="muted">
-                        {g.name}
-                        {g.phone && g.email ? ` · ${g.email}` : ""} · {g.bidCount} bids
+                        {g.email ?? "no email"}
+                        {g.phone ? ` · ${g.phone}` : ""} · {g.bidCount} bids
                         {g.joined === false ? " · not joined yet" : ""}
                       </span>
                     </span>
@@ -671,9 +678,10 @@ export function HostPage() {
             )}
             <form className="stack" onSubmit={onAddGuest}>
               <div className="row">
-                <label>Phone <input type="tel" inputMode="tel" value={guestPhone} onChange={(e) => setGuestPhone(e.target.value)} required autoComplete="off" placeholder="081 234 5678" /></label>
-                <label>Name <input value={guestName} onChange={(e) => setGuestName(e.target.value)} placeholder="Optional" /></label>
-                <label>Email <input type="email" value={guestEmail} onChange={(e) => setGuestEmail(e.target.value)} autoComplete="off" placeholder="Optional" /></label>
+                <label>First name <input value={guestFirstName} onChange={(e) => setGuestFirstName(e.target.value)} required placeholder="Anna" /></label>
+                <label>Surname <input value={guestSurname} onChange={(e) => setGuestSurname(e.target.value)} required placeholder="Müller" /></label>
+                <label>Email <input type="email" value={guestEmail} onChange={(e) => setGuestEmail(e.target.value)} required autoComplete="off" placeholder="anna@example.com" /></label>
+                <label>Phone <input type="tel" inputMode="tel" value={guestPhone} onChange={(e) => setGuestPhone(e.target.value)} autoComplete="off" placeholder="Optional" /></label>
               </div>
               <button className="button secondary" disabled={busy}>Add guest</button>
             </form>

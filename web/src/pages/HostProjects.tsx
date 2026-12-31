@@ -120,14 +120,26 @@ export function HostProjects({ code, ccy }: { code: string; ccy: Currency }) {
       </p>
       {error && <p className="error" role="alert">{error}</p>}
       {note && <p className="saved-note" role="status">{note}</p>}
-      <button
-        type="button"
-        className="button secondary"
-        disabled={busy}
-        onClick={() => void run(() => api(`/api/host/events/${code}/projects/example`, { method: "POST", body: "{}" }), "Example school added. Every figure is a placeholder.")}
-      >
-        Add example school
-      </button>
+      <div className="row">
+        <button
+          type="button"
+          className="button secondary"
+          disabled={busy}
+          onClick={() => void run(() => api(`/api/host/events/${code}/projects/example`, { method: "POST", body: "{}" }), "Example school added. Every figure is a placeholder.")}
+        >
+          Add example school
+        </button>
+        {projects.some((p) => p.gewerke.length > 0) && (
+          <a
+            className="button secondary"
+            href={`${API_BASE}/api/host/events/${code}/projects/table-pdfs`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Download All Gewerke A4 PDFs
+          </a>
+        )}
+      </div>
       {projects.map((project) => (
         <section key={project.id} className="stack">
           <h3>
@@ -183,6 +195,14 @@ export function HostProjects({ code, ccy }: { code: string; ccy: Currency }) {
                 </span>
                 <span className="row">
                   {g.photoUrl && <img src={`${API_BASE}${g.photoUrl}`} alt="" className="thumb" />}
+                  <a
+                    className="button secondary"
+                    href={`${API_BASE}/api/host/events/${code}/gewerke/${g.id}/table-pdf`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    A4 Table PDF
+                  </a>
                   <label className="file-btn">
                     {g.hasPhoto ? "Replace image" : "Gewerk image"}
                     <input

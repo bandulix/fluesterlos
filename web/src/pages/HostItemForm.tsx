@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { HostSponsor, ItemKind, LiveItem } from "../lib/api";
+import { API_BASE, HostSponsor, ItemKind, LiveItem } from "../lib/api";
 import { SponsorField } from "../components/SponsorField";
 import { FilePreview } from "../components/FilePreview";
 
@@ -11,6 +11,7 @@ const PHOTO_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,
  * `pricingLocked`: the item has bids or the auction is closed — prices and type can't change.
  */
 export function HostItemForm(props: {
+  eventCode?: string;
   item?: LiveItem;
   /** Host-only notes of the item being edited. */
   notes?: string;
@@ -137,6 +138,16 @@ export function HostItemForm(props: {
       {error && <p className="error">{error}</p>}
       <div className="row">
         <button className="button" disabled={busy}>{busy ? "Saving…" : props.submitLabel}</button>
+        {item && props.eventCode && (
+          <a
+            className="button secondary"
+            href={`${API_BASE}/api/host/events/${props.eventCode}/items/${item.id}/table-pdf`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            A4 Table PDF
+          </a>
+        )}
         <button type="button" className="button secondary" onClick={props.onCancel} disabled={busy}>Cancel</button>
       </div>
     </form>

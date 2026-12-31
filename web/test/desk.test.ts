@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterPaidMessage, deskHandoverText, handoverToastText, HostInvoice, voucherPdfWarning } from "../src/lib/deskText";
+import { afterPaidMessage, deskHandoverText, filterDeskInvoices, handoverToastText, HostInvoice, voucherPdfWarning } from "../src/lib/deskText";
 import { draftSponsorsBefore, findDraftSponsor } from "../src/lib/sponsorDrafts";
 
 function invoice(lines: Array<Partial<HostInvoice["lines"][number]>>, email: string | null = null): HostInvoice {
@@ -74,6 +74,18 @@ describe("payment desk texts", () => {
     expect(handoverToastText(inv, "item0", true)).toBe("✓ Handed over: Spa → Guest");
     expect(handoverToastText(inv, "item0", false)).toBe("Handover undone: Spa → Guest");
     expect(handoverToastText(undefined, "x", true)).toBe("✓ Handed over: item");
+  });
+
+  it("filters invoices for slip review and searches email-only guests (no phone)", () => {
+    const slip = { ...invoice([], "suda@example.org"), id: "inv-slip", guestName: "Suda Chai", status: "payslip_uploaded" as const, hasPayslip: true };
+    const unpaid = { ...invoice([], "max@example.org"), id: "inv-unpaid", guestName: "Max Weber", status: "unpaid" as const, hasPayslip: false };
+    const paid = { ...invoice([], "anna@example.org"), id: "inv-paid", guestName: "Anna Müller", status: "paid" as const, hasPayslip: true };
+    const list = [slip, unpaid, paid];
+
+    expect(filterDeskInvoices(list, "slip_review", "").map((i) => i.id)).toEqual(["inv-slip"]);
+    expect(filterDeskInvoices(list, "unpaid", "").map((i) => i.id)).toEqual(["inv-unpaid"]);
+    expect(filterDeskInvoices(list, "paid", "").map((i) => i.id)).toEqual(["inv-paid"]);
+    expect(filterDeskInvoices(list, "all", "suda@example.org").map((i) => i.id)).toEqual(["inv-slip"]);
   });
 });
 

@@ -1099,6 +1099,58 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
   font: inherit; font-weight: 800; cursor: pointer;
 }
 .g-tile:disabled, .g-bid:disabled { opacity: 0.6; }
+
+/* —— Mandatory Join fields & Two Offer Category cards —— */
+.g-join-fields { display: grid; gap: 4px; }
+.g-field-req { color: var(--brand-red, #d72228); font-weight: 800; }
+.g-text-input { font-size: 1.15rem; font-weight: 600; letter-spacing: 0.01em; min-height: 54px; }
+.g-hint-warn { color: var(--brand-red, #fb7185); font-weight: 600; margin: 6px 0 0; }
+.g-offer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 380px) {
+  .g-offer-grid { grid-template-columns: 1fr; }
+}
+.g-offer-card {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1.5px solid var(--border, #333);
+  background: var(--card, #1e1e1e);
+  color: var(--text, #ededed);
+  text-align: left;
+  text-decoration: none;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.g-offer-card:hover { border-color: var(--accent, #f7a410); }
+.g-offer-card.is-active {
+  border-color: var(--accent, #f7a410);
+  background: color-mix(in srgb, var(--accent, #f7a410) 14%, var(--card, #1e1e1e));
+}
+.g-offer-kicker {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent, #f7a410);
+}
+.g-offer-card strong {
+  font-size: 1rem;
+  line-height: 1.2;
+  color: var(--text-strong, #fff);
+}
+.g-offer-sub {
+  font-size: 0.8rem;
+  line-height: 1.3;
+  color: var(--muted, #b5b5b5);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .g-sheet-back, .g-sheet { animation: none; }
 }

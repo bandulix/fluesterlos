@@ -1,6 +1,7 @@
-import { FormEvent, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { api, assetUrl, getGuestToken, Gewerk, GuestMe, Project } from "../lib/api";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { api, assetUrl, clearGuestToken, getGuestToken, Gewerk, GuestMe, Project } from "../lib/api";
+import { joinPathWithDeepLink } from "../lib/joinLogic";
 import { SchoolBuilding } from "../guest/SchoolBuilding";
 import { formatAmount, parseCurrency } from "../lib/money";
 import { useLive } from "../lib/useLive";
@@ -8,12 +9,17 @@ import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
 import { nextOpenTrade, pledgePresets } from "../lib/projectLogic";
 import { GuestHeader } from "../guest/GuestHeader";
+import { GuestMenu } from "../guest/GuestMenu";
 import { BrandFooter } from "../components/BrandFooter";
 import { useNow } from "../guest/useNow";
 import "../guest/guest.css";
 
 export function ProjectsPage() {
   const { code = "" } = useParams();
+  const nav = useNavigate();
+  const [searchParams] = useSearchParams();
+  const deepGewerkId = searchParams.get("gewerk");
+  const deepHandled = useRef<string | null>(null);
   const { live, error, clockOffsetMs } = useLive(code);
   const now = useNow(clockOffsetMs);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -26,6 +32,7 @@ export function ProjectsPage() {
   const [publicName, setPublicName] = useState("");
   const [showAmount, setShowAmount] = useState(false);
   const [guestName, setGuestName] = useState("");
+  const [guestEmail, setGuestEmail] = useState<string | null>(null);
   const token = getGuestToken(code);
 
   useEffect(() => {
@@ -35,6 +42,7 @@ export function ProjectsPage() {
         const guest = res.guest;
         if (!guest) return;
         setGuestName(guest.name || "");
+        setGuestEmail(guest.email ?? null);
         const rec = guest.recognition;
         if (!rec) return;
         setNamed(rec.namedPublicly);
@@ -54,6 +62,23 @@ export function ProjectsPage() {
       })
       .catch(() => undefined);
   }, [code, token, live?.projects]);
+
+  // Deep-link from a physical table QR (?gewerk=<id>): open that Gewerk directly.
+  useEffect(() => {
+    if (!deepGewerkId || !live?.projects?.length || deepHandled.current === deepGewerkId) return;
+    const found = live.projects.flatMap((p) => p.gewerke).find((g) => g.id === deepGewerkId);
+    if (!found) return;
+    deepHandled.current = deepGewerkId;
+    setOpenId(found.id);
+    setFormError(null);
+    setNote(null);
+  }, [deepGewerkId, live?.projects]);
+
+  async function switchUser() {
+    await api(`/api/events/${code}/logout`, { method: "POST", body: "{}" }).catch(() => undefined);
+    clearGuestToken(code);
+    nav(joinPathWithDeepLink(code, { gewerk: deepGewerkId }), { replace: true });
+  }
 
   if (error && !live) return <p className="g-loading">{error}</p>;
   if (!live) return <p className="g-loading" role="status">{t("app.loading")}</p>;
@@ -105,6 +130,8 @@ export function ProjectsPage() {
     void pledge("partial", n);
   }
 
+  const hasMyPledges = Object.values(mine).some((v) => v > 0);
+
   return (
     <section className={`g-page g-board${next && !gewerk ? " has-dock" : ""}`}>
       <GuestHeader
@@ -115,9 +142,44 @@ export function ProjectsPage() {
         now={now}
         timezone={live.event.timezone}
         closedEarly={live.event.closedEarly}
+        menu={
+          token && guestName ? (
+            <GuestMenu
+              who={guestName}
+              email={guestEmail}
+              auctionHref={`/e/${code}/bid`}
+              payHref={live.event.status === "closed" ? `/e/${code}/invoice` : undefined}
+              onSwitch={switchUser}
+            />
+          ) : null
+        }
       />
       <div className="g-content">
-        <Link className="g-link" to={`/e/${code}/bid`}>{t("project.back")}</Link>
+        <nav className="g-offer-grid" aria-label={t("offers.label")}>
+          <Link className="g-offer-card" to={`/e/${code}/bid`}>
+            <span className="g-offer-kicker">{plural("bid.oneLot", "bid.lots", live.items.length)}</span>
+            <strong>{t("offers.auctionTitle")}</strong>
+            <span className="g-offer-sub">{t("offers.auctionSub")}</span>
+          </Link>
+          <div className="g-offer-card is-active" aria-current="page">
+            <span className="g-offer-kicker">
+              {project ? `${project.percent}% · ${t("project.remaining", { amount: formatAmount(project.remaining, ccy) })}` : t("project.fundCta")}
+            </span>
+            <strong>{t("offers.schoolTitle")}</strong>
+            <span className="g-offer-sub">{t("offers.schoolSub")}</span>
+          </div>
+        </nav>
+        {live.event.status === "closed" && token && hasMyPledges && (
+          <div className="g-result is-won">
+            <div>
+              <strong className="g-result-title">{t("bid.pledgesReady")}</strong>
+              <span>{t("bid.thanks")}</span>
+            </div>
+            <Link to={`/e/${code}/invoice`} className="g-primary g-primary-inline">
+              {t("inv.viewInvoice")}
+            </Link>
+          </div>
+        )}
         {!project ? (
           <p className="g-empty">{t("project.empty")}</p>
         ) : (
@@ -175,7 +237,7 @@ export function ProjectsPage() {
               </div>
             )}
             {!token ? (
-              <p><Link className="g-primary" to={`/e/${code}`}>{t("project.joinToGive")}</Link></p>
+              <p><Link className="g-primary" to={joinPathWithDeepLink(code, { gewerk: gewerk.id })}>{t("project.joinToGive")}</Link></p>
             ) : gewerk.funded ? (
               <p className="g-funded">{t("project.fundedAlready")}</p>
             ) : (

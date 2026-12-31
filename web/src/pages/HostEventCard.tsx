@@ -314,14 +314,37 @@ export function HostEventCard(props: {
       {ev.joinUrl && (
         <div className="qr-block">
           <QRCodeSVG value={ev.joinUrl} size={180} />
-          <div>
+          <div className="stack">
             <p><a href={ev.joinUrl}>{ev.joinUrl}</a></p>
             <p className="row">
               <Link to={`/e/${code}/bid`}>Guest bid</Link>
+              <Link to={`/e/${code}/projects`}>School Gewerke</Link>
               <Link to={`/e/${code}/stats`}>Stats</Link>
               <Link to={`/e/${code}/engager`}>Engager</Link>
               <Link to={`/e/${code}/invoice`}>Invoice</Link>
             </p>
+            {(live.items.length > 0 || (live.projects?.some((p) => p.gewerke.length > 0) ?? false)) && (
+              <p className="row">
+                <a
+                  className="button"
+                  href={`${API_BASE}/api/host/events/${code}/table-pdfs`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Download All A4 Table PDFs
+                </a>
+                {live.items.length > 0 && (
+                  <a
+                    className="button secondary"
+                    href={`${API_BASE}/api/host/events/${code}/items/table-pdfs`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    All Lots A4 PDF
+                  </a>
+                )}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -443,6 +466,14 @@ export function HostEventCard(props: {
               )}
             </div>
             <div className="row">
+              <a
+                className="button secondary"
+                href={`${API_BASE}/api/host/events/${code}/items/${it.id}/table-pdf`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                A4 Table PDF
+              </a>
               <button
                 type="button"
                 className="button secondary"
@@ -479,6 +510,7 @@ export function HostEventCard(props: {
             {editing === it.id && (
               <HostItemForm
                 key={it.id}
+                eventCode={code}
                 item={it}
                 notes={notes[it.id] ?? ""}
                 sponsors={sponsors}

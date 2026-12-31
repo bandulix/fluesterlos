@@ -4,15 +4,19 @@ import { brand } from "../brand";
 import { t } from "../i18n";
 import { SwitchConfirm } from "./SwitchConfirm";
 
-/** Small "⋯" menu in the header: who am I, change board name, switch number (with inline confirm). */
+/** Small "⋯" menu in the header: who am I, offer links, change board name, switch guest. */
 export function GuestMenu({
   who,
+  email,
+  auctionHref,
   payHref,
   projectsHref,
   onChangeName,
   onSwitch,
 }: {
   who: string;
+  email?: string | null;
+  auctionHref?: string;
   payHref?: string;
   projectsHref?: string;
   onChangeName?: () => void;
@@ -56,10 +60,16 @@ export function GuestMenu({
           <p className="g-menu-who">
             <span>{t("menu.biddingAs")}</span>
             <strong>{who}</strong>
+            {email && !who.includes(email) && <small className="g-muted">{email}</small>}
           </p>
+          {auctionHref && (
+            <Link role="menuitem" className="g-menu-item" to={auctionHref} onClick={() => setOpen(false)}>
+              {t("menu.auction")}
+            </Link>
+          )}
           {projectsHref && (
             <Link role="menuitem" className="g-menu-item" to={projectsHref} onClick={() => setOpen(false)}>
-              {t("menu.projects")}
+              {t("offers.schoolTitle")}
             </Link>
           )}
           {payHref && (

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatPhoneInput, phoneLooksComplete } from "../src/lib/phoneInput";
+import { joinPathWithDeepLink, resolvePostJoinPath, validateJoinForm } from "../src/lib/joinLogic";
 import {
   canStepDown,
   canStepUp,
@@ -268,5 +269,33 @@ describe("a closed lot is settled before the night ends", () => {
   it("does not call a buy-now buyer the high bidder", () => {
     expect(lotFace({ ...base, sold: true })).toMatchObject({ badge: "bid.yours", ring: false, leader: null });
     expect(lotFace({ ...base, sold: true, status: null })).toMatchObject({ tone: "sold", badge: "bid.soldShort" });
+  });
+});
+
+describe("mandatory first name, surname, and email join + deep-link preservation", () => {
+  it("validates all three required fields and normalizes email", () => {
+    expect(validateJoinForm({ firstName: "  Anna ", surname: " Müller ", email: " Anna@Example.ORG " })).toEqual({
+      ok: true,
+      firstName: "Anna",
+      surname: "Müller",
+      email: "anna@example.org",
+    });
+    expect(validateJoinForm({ firstName: "", surname: "", email: "" })).toEqual({
+      ok: false,
+      errors: { firstName: "required", surname: "required", email: "required" },
+    });
+    expect(validateJoinForm({ firstName: "Anna", surname: "Müller", email: "bad" })).toEqual({
+      ok: false,
+      errors: { email: "invalid" },
+    });
+  });
+
+  it("preserves ?item= and ?gewerk= table QR deep links across JoinPage", () => {
+    expect(resolvePostJoinPath("gala26", "?item=lot-42")).toBe("/e/gala26/bid?item=lot-42");
+    expect(resolvePostJoinPath("gala26", "?gewerk=gw-9")).toBe("/e/gala26/projects?gewerk=gw-9");
+    expect(resolvePostJoinPath("gala26", "")).toBe("/e/gala26/bid");
+    expect(joinPathWithDeepLink("gala26", { search: "?item=lot-42" })).toBe("/e/gala26?item=lot-42");
+    expect(joinPathWithDeepLink("gala26", { gewerk: "gw-9" })).toBe("/e/gala26?gewerk=gw-9");
+    expect(joinPathWithDeepLink("gala26")).toBe("/e/gala26");
   });
 });

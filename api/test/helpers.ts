@@ -12,7 +12,7 @@ export async function freshApp(): Promise<FastifyInstance> {
   }
   await pool.query(`
     TRUNCATE recognition_audit, donation_route_audit, donation_route_overrides, pledge_audit, pledges, invoice_donations,
-      project_pledges, gewerke, projects, admin_invites,
+      invoice_gewerke, project_pledges, gewerke, projects, admin_invites,
       guest_login_codes, invoice_lines, invoices,
       bids, guests, needs, items, events, sponsors, host_sessions, host_users RESTART IDENTITY CASCADE;
     UPDATE host_settings SET
@@ -89,13 +89,59 @@ export function e164(n: number): string {
 }
 
 export async function joinGuest(app: FastifyInstance, code: string, phone: string, name = "", email?: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const firstName = parts[0] || "Guest";
+  const surname = parts.slice(1).join(" ") || phone.replace(/\D/g, "").slice(-4) || "Member";
+  const derivedEmail = email || `guest-${phone.replace(/\D/g, "") || Math.random().toString(36).slice(2)}@example.org`;
   const res = await app.inject({
     method: "POST",
     url: `/api/events/${code}/join`,
-    payload: { phone, name, ...(email ? { email } : {}) },
+    payload: {
+      firstName,
+      surname,
+      email: derivedEmail,
+      ...(phone ? { phone } : {}),
+      ...(name ? { name } : {}),
+    },
   });
   if (res.statusCode !== 200) throw new Error(`join failed: ${res.statusCode} ${res.body}`);
-  return (res.json() as { guest: { id: string; token: string; name: string; phone: string; email: string | null } }).guest;
+  return (res.json() as {
+    guest: {
+      id: string;
+      token: string;
+      name: string;
+      firstName: string | null;
+      surname: string | null;
+      displayName: string;
+      phone: string | null;
+      email: string | null;
+    };
+  }).guest;
+}
+
+export async function joinGuestEmail(
+  app: FastifyInstance,
+  code: string,
+  opts: { firstName: string; surname: string; email: string; phone?: string },
+) {
+  const res = await app.inject({
+    method: "POST",
+    url: `/api/events/${code}/join`,
+    payload: opts,
+  });
+  if (res.statusCode !== 200) throw new Error(`join failed: ${res.statusCode} ${res.body}`);
+  return (res.json() as {
+    guest: {
+      id: string;
+      token: string;
+      name: string;
+      firstName: string;
+      surname: string;
+      displayName: string;
+      phone: string | null;
+      email: string;
+    };
+  }).guest;
 }
 
 export function bid(app: FastifyInstance, code: string, token: string, itemId: string, amount: number) {

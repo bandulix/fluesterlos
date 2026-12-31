@@ -1,20 +1,21 @@
-import { createHash, randomInt } from "node:crypto";
+import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
 import { pool } from "./db.js";
-import { sendMail, smtpConfigured } from "./mail.js";
 import { safeEqual } from "./hostAuth.js";
-import { isKnownDevice } from "./devices.js";
-import { maskEmail, normalizePhone } from "./phone.js";
+import { normalizePhone } from "./phone.js";
 
 export type GuestRow = {
   id: string;
   event_id: string;
   name: string;
+  first_name?: string | null;
+  surname?: string | null;
+  display_name?: string | null;
   email: string | null;
   phone: string | null;
   token: string;
   claimed_at?: Date | null;
-  /** Per-event running number; the public default name is "Guest <guest_no>". */
+  /** Per-event running number; fallback default name is "Guest <guest_no>". */
   guest_no?: number | null;
   /** Name or company as it should appear on a donation receipt. */
   receipt_name?: string | null;
@@ -25,9 +26,7 @@ export type GuestRow = {
   recognition_name?: string;
 };
 
-const CODE_TTL_MINUTES = 10;
-const CODE_MAX_ATTEMPTS = 5;
-const CODE_RESEND_SECONDS = 60;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function httpError(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode });
@@ -52,25 +51,109 @@ export async function guestFromRequest(req: {
   return (rows[0] as GuestRow | undefined) ?? null;
 }
 
+export function normalizeEmail(email: string | null | undefined): string | null {
+  const e = String(email ?? "").trim().toLowerCase();
+  return e || null;
+}
+
+export function isValidEmail(email: string | null | undefined): boolean {
+  const e = normalizeEmail(email);
+  return Boolean(e && e.length <= 200 && EMAIL_RE.test(e));
+}
+
 export function requirePhone(raw: string): string {
   const phone = normalizePhone(raw);
   if (!phone) throw httpError(400, "Please enter a valid phone number");
   return phone;
 }
 
-function normalizeEmail(email: string | null | undefined): string | null {
-  const e = String(email ?? "").trim().toLowerCase();
-  return e || null;
-}
-
-/** Public default name: a neutral per-event number, never phone digits or email. */
+/** Public fallback name when a guest has no chosen name. */
 export function defaultGuestName(guestNo: number | null | undefined): string {
   return guestNo ? `Guest ${guestNo}` : "Guest";
 }
 
-/** Chosen name, trimmed; "" means "use the default" (the DB trigger fills "Guest <n>"). */
+function cleanPart(raw: string | null | undefined, max = 80): string {
+  return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+/** Chosen board name, trimmed; "" means "use the default". */
 function cleanName(name: string | null | undefined): string {
-  return String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+  return cleanPart(name, 120);
+}
+
+export type GuestJoinInput = {
+  firstName?: unknown;
+  surname?: unknown;
+  email?: unknown;
+  phone?: unknown;
+  name?: unknown;
+};
+
+export type GuestJoinValidation =
+  | {
+      ok: true;
+      firstName: string;
+      surname: string;
+      email: string;
+      displayName: string;
+      name: string;
+      phone: string | null;
+    }
+  | {
+      ok: false;
+      error: string;
+      fields: Partial<Record<"firstName" | "surname" | "email" | "phone", string>>;
+    };
+
+/**
+ * Validates mandatory join fields: First Name, Surname, and Email Address.
+ * Phone is completely optional/nullable.
+ */
+export function validateGuestJoinInput(input: GuestJoinInput): GuestJoinValidation {
+  const firstName = cleanPart(typeof input.firstName === "string" ? input.firstName : "", 80);
+  const surname = cleanPart(typeof input.surname === "string" ? input.surname : "", 80);
+  const emailRaw = typeof input.email === "string" ? input.email : "";
+  const email = normalizeEmail(emailRaw);
+  const phoneRaw = typeof input.phone === "string" ? input.phone.trim() : "";
+
+  const fields: Partial<Record<"firstName" | "surname" | "email" | "phone", string>> = {};
+  if (!firstName) fields.firstName = "First name is required";
+  if (!surname) fields.surname = "Surname is required";
+  if (!email) fields.email = "Email address is required";
+  else if (!isValidEmail(email)) fields.email = "Please enter a valid email address";
+
+  let phone: string | null = null;
+  if (phoneRaw) {
+    const normalized = normalizePhone(phoneRaw);
+    if (!normalized) fields.phone = "Please enter a valid phone number";
+    else phone = normalized;
+  }
+
+  const missing = Object.values(fields);
+  if (missing.length > 0) {
+    return { ok: false, error: missing[0], fields };
+  }
+
+  const displayName = `${firstName} ${surname}`.slice(0, 120);
+  const explicitName = cleanName(typeof input.name === "string" ? input.name : "");
+  return {
+    ok: true,
+    firstName,
+    surname,
+    email: email!,
+    displayName,
+    name: explicitName || displayName,
+    phone,
+  };
+}
+
+async function findByEmail(eventId: string, email: string): Promise<GuestRow | undefined> {
+  const { rows } = await pool.query(
+    `SELECT * FROM guests WHERE event_id = $1 AND lower(email) = lower($2)
+     ORDER BY claimed_at DESC NULLS LAST, created_at ASC LIMIT 1`,
+    [eventId, email],
+  );
+  return rows[0] as GuestRow | undefined;
 }
 
 async function findByPhone(eventId: string, phone: string): Promise<GuestRow | undefined> {
@@ -79,158 +162,155 @@ async function findByPhone(eventId: string, phone: string): Promise<GuestRow | u
 }
 
 /**
- * Host-side add/update (trusted), keyed by phone. If an older email-only guest has the given
- * email, the phone is attached to that guest. New guests stay unclaimed until they join.
+ * Host-side add/update (trusted). Works with email-only guests (phone optional/nullable)
+ * or legacy phone-based guests.
  */
-export async function upsertGuest(
-  eventId: string,
-  phoneRaw: string,
-  name: string,
-  emailRaw?: string | null,
-): Promise<GuestRow> {
-  const phone = requirePhone(phoneRaw);
-  const email = normalizeEmail(emailRaw);
-  let row = await findByPhone(eventId, phone);
-  if (!row && email) {
-    const legacy = await pool.query(
-      "SELECT * FROM guests WHERE event_id = $1 AND phone IS NULL AND lower(email) = $2 LIMIT 1",
-      [eventId, email],
-    );
-    if (legacy.rows[0]) {
-      const upd = await pool.query("UPDATE guests SET phone = $1 WHERE id = $2 RETURNING *", [phone, legacy.rows[0].id]);
-      row = upd.rows[0] as GuestRow;
-    }
+export async function upsertGuest(opts: {
+  eventId: string;
+  firstName?: string | null;
+  surname?: string | null;
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+}): Promise<GuestRow> {
+  const firstName = cleanPart(opts.firstName, 80) || null;
+  const surname = cleanPart(opts.surname, 80) || null;
+  const email = normalizeEmail(opts.email);
+  if (opts.email && opts.email.trim() && !isValidEmail(opts.email)) {
+    throw httpError(400, "Please enter a valid email address");
   }
+  const phone = opts.phone && opts.phone.trim() ? requirePhone(opts.phone) : null;
+  if (!email && !phone) {
+    throw httpError(400, "Email address (or phone number) is required");
+  }
+  const fullName = [firstName, surname].filter(Boolean).join(" ").trim();
+  const displayName = fullName || cleanName(opts.name) || null;
+  const nameVal = cleanName(opts.name) || fullName || "";
+
+  let row: GuestRow | undefined;
+  if (email) row = await findByEmail(opts.eventId, email);
+  if (!row && phone) row = await findByPhone(opts.eventId, phone);
+
   if (row) {
     const upd = await pool.query(
-      `UPDATE guests SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
-         email = COALESCE($3, email)
+      `UPDATE guests SET
+         first_name = COALESCE($2, first_name),
+         surname = COALESCE($3, surname),
+         display_name = COALESCE($4, display_name),
+         name = CASE WHEN $5 <> '' THEN $5 ELSE name END,
+         email = COALESCE($6, email),
+         phone = COALESCE($7, phone)
        WHERE id = $1 RETURNING *`,
-      [row.id, name.trim(), email],
+      [row.id, firstName, surname, displayName, nameVal, email, phone],
     );
     return upd.rows[0] as GuestRow;
   }
+
   const ins = await pool.query(
-    `INSERT INTO guests (event_id, name, phone, email, token, claimed_at) VALUES ($1,$2,$3,$4,$5,NULL)
-     ON CONFLICT (event_id, phone) WHERE phone IS NOT NULL
-       DO UPDATE SET name = CASE WHEN $2 <> '' THEN $2 ELSE guests.name END
+    `INSERT INTO guests (event_id, name, first_name, surname, display_name, email, phone, token, claimed_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL)
      RETURNING *`,
-    [eventId, cleanName(name), phone, email, nanoid(24)],
+    [opts.eventId, nameVal, firstName, surname, displayName, email, phone, nanoid(24)],
   );
   return ins.rows[0] as GuestRow;
 }
 
-export type JoinResult =
-  | { kind: "joined"; guest: GuestRow }
-  | { kind: "code_sent"; phone: string; delivery: "email" | "desk"; maskedEmail: string | null; resendInSeconds: number };
-
-type Log = { warn: (obj: unknown, msg?: string) => void };
+export type JoinResult = { kind: "joined"; guest: GuestRow };
 
 /**
- * Guest self-join by phone. Hands out a guest token only when:
- *  - the phone is new for this event, or
- *  - the guest was added by the host and never claimed by a device, or
- *  - the request already carries this guest's token (same device), or
- *  - the request carries the token of an older email-only guest (the phone is attached to it), or
- *  - the request comes from a device this guest already authenticated on (device cookie).
- * Otherwise a 6-digit code is created: emailed if the guest has an email (and SMTP is set),
- * and always shown on the host help desk. Without SMTP/email it is also written to the log.
+ * Guest self-join with mandatory First Name, Surname, and Email Address.
+ * Immediate access with NO confirmation email and NO 6-digit verification code gate:
+ * creates or updates the guest record and returns the session token right away.
  */
 export async function joinGuest(opts: {
   eventId: string;
-  eventTitle: string;
-  phone: string;
-  name: string;
-  email?: string | null;
-  presentedToken: string;
-  /** This browser's device id (httpOnly cookie), if any. */
-  deviceId?: string | null;
-  log: Log;
+  firstName: string;
+  surname: string;
+  email: string;
+  phone?: string | null;
+  name?: string | null;
+  presentedToken?: string;
 }): Promise<JoinResult> {
-  const phone = requirePhone(opts.phone);
-  const email = normalizeEmail(opts.email);
+  const checked = validateGuestJoinInput(opts);
+  if (!checked.ok) throw httpError(400, checked.error);
 
+  const { firstName, surname, email, displayName, name, phone } = checked;
+
+  // Prefer matching existing guest on this event by email (or matching presented token).
+  let row: GuestRow | undefined;
   if (opts.presentedToken) {
-    const legacy = await pool.query(
-      "SELECT * FROM guests WHERE token = $1 AND event_id = $2 AND phone IS NULL",
+    const byTok = await pool.query(
+      "SELECT * FROM guests WHERE token = $1 AND event_id = $2",
       [opts.presentedToken, opts.eventId],
     );
-    if (legacy.rows[0] && !(await findByPhone(opts.eventId, phone))) {
-      const upd = await pool.query(
-        `UPDATE guests SET phone = $2, name = CASE WHEN $3 <> '' THEN $3 ELSE name END,
-           email = COALESCE(email, $4), claimed_at = COALESCE(claimed_at, now())
-         WHERE id = $1 RETURNING *`,
-        [legacy.rows[0].id, phone, opts.name.trim(), email],
-      );
-      return { kind: "joined", guest: upd.rows[0] as GuestRow };
+    const tokRow = byTok.rows[0] as GuestRow | undefined;
+    if (tokRow && (!tokRow.email || tokRow.email.toLowerCase() === email)) {
+      row = tokRow;
     }
   }
-
-  // Look up first so re-joins don't burn guest numbers; the insert still guards against races.
-  let row = await findByPhone(opts.eventId, phone);
   if (!row) {
-    const inserted = await pool.query(
-      `INSERT INTO guests (event_id, name, phone, email, token, claimed_at) VALUES ($1,$2,$3,$4,$5, now())
-       ON CONFLICT (event_id, phone) WHERE phone IS NOT NULL DO NOTHING
-       RETURNING *`,
-      [opts.eventId, cleanName(opts.name), phone, email, nanoid(24)],
+    row = await findByEmail(opts.eventId, email);
+  }
+  if (!row && phone) {
+    row = await findByPhone(opts.eventId, phone);
+  }
+
+  if (row) {
+    const prevDisplay = (row.display_name ?? "").trim();
+    const isDefaultOrUnedited =
+      !row.name ||
+      row.name === defaultGuestName(row.guest_no) ||
+      (prevDisplay !== "" && row.name === prevDisplay) ||
+      Boolean(opts.name && opts.name.trim());
+    const nextName = isDefaultOrUnedited ? name : row.name;
+    const upd = await pool.query(
+      `UPDATE guests SET
+         first_name = $2,
+         surname = $3,
+         display_name = $4,
+         name = $5,
+         email = $6,
+         phone = COALESCE($7, phone),
+         claimed_at = COALESCE(claimed_at, now())
+       WHERE id = $1 RETURNING *`,
+      [row.id, firstName, surname, displayName, nextName, email, phone],
     );
-    if (inserted.rows[0]) return { kind: "joined", guest: inserted.rows[0] as GuestRow };
-    row = (await findByPhone(opts.eventId, phone))!;
+    return { kind: "joined", guest: upd.rows[0] as GuestRow };
   }
 
-  if (opts.presentedToken && safeEqual(opts.presentedToken, row.token)) {
-    return { kind: "joined", guest: await updateProfile(row, opts.name, email) };
-  }
-
-  if (!row.claimed_at) {
-    const claimed = await pool.query(
-      `UPDATE guests SET claimed_at = now(), name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
-         email = COALESCE(email, $3)
-       WHERE id = $1 AND claimed_at IS NULL RETURNING *`,
-      [row.id, opts.name.trim(), email],
-    );
-    if (claimed.rows[0]) return { kind: "joined", guest: claimed.rows[0] as GuestRow };
-  }
-
-  // Same device as an earlier verified session (e.g. after "Not you? Log out"): no code needed.
-  if (await isKnownDevice(row.id, opts.deviceId)) {
-    return { kind: "joined", guest: await updateProfile(row, opts.name, email) };
-  }
-
-  // Note: an email typed on the new device is ignored here — the code only goes to the email on file.
-  const sent = await issueCode(row, opts.eventTitle, opts.log);
-  return {
-    kind: "code_sent",
-    phone,
-    delivery: sent.delivery,
-    maskedEmail: sent.delivery === "email" && row.email ? maskEmail(row.email) : null,
-    resendInSeconds: sent.resendInSeconds,
-  };
-}
-
-async function updateProfile(row: GuestRow, name: string, email: string | null): Promise<GuestRow> {
-  const n = name.trim();
-  if ((!n || n === row.name) && (!email || email === row.email)) return row;
-  const upd = await pool.query(
-    `UPDATE guests SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END, email = COALESCE($3, email)
-     WHERE id = $1 RETURNING *`,
-    [row.id, n, email],
+  const ins = await pool.query(
+    `INSERT INTO guests (event_id, name, first_name, surname, display_name, email, phone, token, claimed_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
+     RETURNING *`,
+    [opts.eventId, name, firstName, surname, displayName, email, phone, nanoid(24)],
   );
-  return upd.rows[0] as GuestRow;
+  return { kind: "joined", guest: ins.rows[0] as GuestRow };
 }
 
-/** True when the guest chose a board name (not the default "Guest <n>"). */
+/** True when the guest has a real display/board name (not just "Guest <n>"). */
 export function hasChosenName(g: { name: string; guest_no?: number | null }): boolean {
   const n = g.name.trim();
   return n !== "" && n !== defaultGuestName(g.guest_no);
 }
 
-/** Guest sets their board name later (inline on the bid page). Empty → back to "Guest <n>". */
+/** Guest updates their board/display name later (inline on the bid page). */
 export async function setGuestName(guestId: string, nameRaw: string): Promise<GuestRow> {
   const name = cleanName(nameRaw);
   const upd = await pool.query(
-    `UPDATE guests SET name = CASE WHEN $2 <> '' THEN $2 ELSE 'Guest ' || guest_no END WHERE id = $1 RETURNING *`,
+    `UPDATE guests
+     SET name = CASE
+           WHEN $2 <> '' THEN $2
+           WHEN NULLIF(btrim(COALESCE(first_name, '') || ' ' || COALESCE(surname, '')), '') IS NOT NULL
+             THEN btrim(COALESCE(first_name, '') || ' ' || COALESCE(surname, ''))
+           ELSE 'Guest ' || guest_no
+         END,
+         display_name = CASE
+           WHEN $2 <> '' THEN $2
+           WHEN NULLIF(btrim(COALESCE(first_name, '') || ' ' || COALESCE(surname, '')), '') IS NOT NULL
+             THEN btrim(COALESCE(first_name, '') || ' ' || COALESCE(surname, ''))
+           ELSE display_name
+         END
+     WHERE id = $1 RETURNING *`,
     [guestId, name],
   );
   if (!upd.rows[0]) throw httpError(404, "Guest not found");
@@ -253,10 +333,10 @@ export async function setGuestReceiptName(guestId: string, nameRaw: string): Pro
   return upd.rows[0] as GuestRow;
 }
 
-/** Guest sets/changes their own email (e.g. at invoice time, to receive voucher PDFs). */
+/** Guest updates their email address. */
 export async function setGuestEmail(guestId: string, emailRaw: string): Promise<GuestRow> {
   const email = normalizeEmail(emailRaw);
-  if (!email) throw httpError(400, "Email required");
+  if (!email || !isValidEmail(email)) throw httpError(400, "Please enter a valid email address");
   const upd = await pool.query("UPDATE guests SET email = $2 WHERE id = $1 RETURNING *", [guestId, email]);
   return upd.rows[0] as GuestRow;
 }
@@ -265,60 +345,7 @@ export function hashCode(guestId: string, code: string): string {
   return createHash("sha256").update(`${guestId}:${code}`, "utf8").digest("hex");
 }
 
-/** Creates (unless one was sent very recently) and delivers a code. */
-async function issueCode(
-  guest: GuestRow,
-  eventTitle: string,
-  log: Log,
-): Promise<{ delivery: "email" | "desk"; resendInSeconds: number }> {
-  const canEmail = Boolean(guest.email) && smtpConfigured();
-  const recent = await pool.query(
-    `SELECT EXTRACT(EPOCH FROM (now() - created_at))::int AS age, delivery
-     FROM guest_login_codes
-     WHERE guest_id = $1 AND used_at IS NULL AND expires_at > now()
-     ORDER BY created_at DESC LIMIT 1`,
-    [guest.id],
-  );
-  const age = recent.rows[0]?.age as number | undefined;
-  if (age != null && age < CODE_RESEND_SECONDS) {
-    return { delivery: recent.rows[0].delivery, resendInSeconds: CODE_RESEND_SECONDS - age };
-  }
-
-  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-  const delivery = canEmail ? "email" : "desk";
-  // Only the newest code is valid.
-  await pool.query(
-    "UPDATE guest_login_codes SET used_at = now(), desk_code = NULL WHERE guest_id = $1 AND used_at IS NULL",
-    [guest.id],
-  );
-  await pool.query(
-    `INSERT INTO guest_login_codes (guest_id, code_hash, desk_code, delivery, expires_at)
-     VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
-    [guest.id, hashCode(guest.id, code), code, delivery, CODE_TTL_MINUTES],
-  );
-
-  if (!canEmail) {
-    log.warn(
-      { guestPhone: guest.phone, event: eventTitle, code },
-      "Guest login code not emailed (no guest email or SMTP) — shown on host help desk and logged here",
-    );
-    return { delivery, resendInSeconds: CODE_RESEND_SECONDS };
-  }
-  await sendMail({
-    to: guest.email!,
-    subject: `Your code for ${eventTitle}: ${code}`,
-    text:
-      `Hi ${guest.name},\n\n` +
-      `Someone (hopefully you) wants to bid with phone ${guest.phone} at "${eventTitle}" on a new device.\n\n` +
-      `Your code: ${code}\n\n` +
-      `It expires in ${CODE_TTL_MINUTES} minutes. If this wasn't you, ignore this email — ` +
-      `nobody can bid as you without this code.\n\n` +
-      `— FlüsterLos\n`,
-  });
-  return { delivery, resendInSeconds: CODE_RESEND_SECONDS };
-}
-
-/** Pending codes for the host help desk (host checks the person, then reads the code out). */
+/** Kept for API compatibility; new-device code gate is removed so this returns pending legacy codes if any. */
 export async function pendingLoginRequests(eventId: string) {
   const { rows } = await pool.query(
     `SELECT c.id, c.desk_code, c.delivery, c.created_at, c.expires_at, c.attempts,
@@ -334,7 +361,7 @@ export async function pendingLoginRequests(eventId: string) {
     code: r.desk_code as string,
     delivery: r.delivery as "email" | "desk",
     guestName: r.name as string,
-    phone: r.phone as string | null,
+    phone: (r.phone as string | null) ?? null,
     email: (r.email as string | null) ?? null,
     attempts: r.attempts as number,
     requestedAt: new Date(r.created_at).toISOString(),
@@ -352,46 +379,18 @@ export async function verifyGuestCode(opts: {
   const guest = phone ? await findByPhone(opts.eventId, phone) : undefined;
   if (!guest) throw httpError(400, "Invalid or expired code");
 
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const c = await client.query(
-      `SELECT id, code_hash, attempts FROM guest_login_codes
-       WHERE guest_id = $1 AND used_at IS NULL AND expires_at > now()
-       ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-      [guest.id],
-    );
-    const row = c.rows[0] as { id: string; code_hash: string; attempts: number } | undefined;
-    if (!row || row.attempts >= CODE_MAX_ATTEMPTS) {
-      await client.query("COMMIT");
-      throw httpError(400, "Invalid or expired code — request a new one");
-    }
-    const ok = safeEqual(row.code_hash, hashCode(guest.id, opts.code.trim()));
-    if (!ok) {
-      await client.query(
-        `UPDATE guest_login_codes SET attempts = attempts + 1,
-           used_at = CASE WHEN attempts + 1 >= $2 THEN now() ELSE used_at END,
-           desk_code = CASE WHEN attempts + 1 >= $2 THEN NULL ELSE desk_code END
-         WHERE id = $1`,
-        [row.id, CODE_MAX_ATTEMPTS],
-      );
-      await client.query("COMMIT");
-      throw httpError(400, "Invalid or expired code");
-    }
-    await client.query("UPDATE guest_login_codes SET used_at = now(), desk_code = NULL WHERE id = $1", [row.id]);
-    await client.query("UPDATE guests SET claimed_at = COALESCE(claimed_at, now()) WHERE id = $1", [guest.id]);
-    await client.query("COMMIT");
-  } catch (e) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {
-      /* already committed */
-    }
-    throw e;
-  } finally {
-    client.release();
+  const c = await pool.query(
+    `SELECT id, code_hash FROM guest_login_codes
+     WHERE guest_id = $1 AND used_at IS NULL AND expires_at > now()
+     ORDER BY created_at DESC LIMIT 1`,
+    [guest.id],
+  );
+  const row = c.rows[0] as { id: string; code_hash: string } | undefined;
+  if (!row || !safeEqual(row.code_hash, hashCode(guest.id, opts.code.trim()))) {
+    throw httpError(400, "Invalid or expired code");
   }
-  return updateProfile(guest, opts.name, null);
+  await pool.query("UPDATE guest_login_codes SET used_at = now(), desk_code = NULL WHERE id = $1", [row.id]);
+  return guest;
 }
 
 /** Opaque, per-event key for "is this guest the current leader" without exposing guest ids. */

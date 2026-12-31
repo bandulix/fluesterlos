@@ -40,14 +40,15 @@ export const METHOD_LABEL: Record<PaymentMethod, string> = {
   promptpay: "PromptPay",
 };
 
-import type { HostInvoice } from "../lib/deskText";
-import { deskHandoverText, missingVoucherPdfs, voucherPdfWarning } from "../lib/deskText";
-export type { EmailStatus, HostInvoice } from "../lib/deskText";
-export { afterPaidMessage, deskHandoverText, emailStatusText, missingVoucherPdfs, voucherPdfWarning } from "../lib/deskText";
+import type { DeskStatusFilter, HostInvoice } from "../lib/deskText";
+import { deskHandoverText, filterDeskInvoices, missingVoucherPdfs, voucherPdfWarning } from "../lib/deskText";
+export type { DeskStatusFilter, EmailStatus, HostInvoice } from "../lib/deskText";
+export { afterPaidMessage, deskHandoverText, emailStatusText, filterDeskInvoices, missingVoucherPdfs, voucherPdfWarning } from "../lib/deskText";
 
 export type InvoiceSummary = {
   invoices: number;
   paid: number;
+  slipsAwaitingReview?: number;
   totalAmount: number;
   paidAmount: number;
   items: number;
@@ -267,25 +268,101 @@ export function DonationChannelsCard(props: { settings: HostSettings | null; bus
   );
 }
 
+function SlipPreviewModal(props: {
+  inv: HostInvoice;
+  ccy: ReturnType<typeof parseCurrency>;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (id: string, method: PaymentMethod, confirmedWithoutSlip: boolean) => void;
+}) {
+  const { inv, ccy, busy, onClose, onConfirm } = props;
+  const slipUrl = `${API_BASE}/api/host/invoices/${inv.id}/payslip`;
+  const paid = inv.status === "paid";
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="desk-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Payment slip for ${inv.guestName}`}
+      onClick={onClose}
+    >
+      <div className="desk-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="row between">
+          <div>
+            <h3>{inv.guestName}</h3>
+            <p className="muted" style={{ margin: 0 }}>
+              <strong>{formatAmount(inv.total, ccy)}</strong>
+              {inv.guestEmail ? ` · ${inv.guestEmail}` : ""}
+              {inv.guestPhone ? ` · ${inv.guestPhone}` : ""}
+            </p>
+          </div>
+          <button type="button" className="button secondary" onClick={onClose} aria-label="Close preview">
+            Close
+          </button>
+        </div>
+        <div className="desk-modal-media">
+          {inv.payslipIsPdf ? (
+            <iframe title={`Payment slip PDF for ${inv.guestName}`} src={slipUrl} className="desk-modal-pdf" />
+          ) : (
+            <img src={slipUrl} alt={`Payment slip from ${inv.guestName}`} className="desk-modal-img" />
+          )}
+        </div>
+        <div className="row between">
+          <a className="button secondary" href={slipUrl} target="_blank" rel="noreferrer">
+            Open full size ↗
+          </a>
+          {!paid ? (
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={() => {
+                onConfirm(inv.id, "promptpay", false);
+                onClose();
+              }}
+            >
+              ✓ Confirm payment received ({formatAmount(inv.total, ccy)})
+            </button>
+          ) : (
+            <span className="pill status-paid">Paid</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function InvoiceRow(props: {
   inv: HostInvoice;
   busy: boolean;
   ccy: ReturnType<typeof parseCurrency>;
   tz: string;
   eventCode: string;
+  onPreviewSlip: (inv: HostInvoice) => void;
   onConfirm: (id: string, method: PaymentMethod, confirmedWithoutSlip: boolean) => void;
   onHandover: (id: string, itemId: string, handedOver: boolean) => Promise<void>;
   onSendEmail: (id: string) => void;
 }) {
-  const { inv, busy, ccy, tz, eventCode, onConfirm, onHandover, onSendEmail } = props;
+  const { inv, busy, ccy, tz, eventCode, onPreviewSlip, onConfirm, onHandover, onSendEmail } = props;
   const [method, setMethod] = useState<PaymentMethod>(inv.hasPayslip ? "promptpay" : "cash");
   const [withoutSlip, setWithoutSlip] = useState(false);
   // Optimistic handover state: the box flips immediately; only that box is disabled while saving.
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const paid = inv.status === "paid";
+  const slipReview = inv.status === "payslip_uploaded";
   const needsSlipCheck = method !== "cash" && !inv.hasPayslip;
   const hasVouchers = inv.lines.some((l) => l.kind === "voucher");
+  const slipUrl = `${API_BASE}/api/host/invoices/${inv.id}/payslip`;
   // With the optimistic ticks applied, so the hint updates the moment a box is ticked.
   const desk = paid
     ? deskHandoverText({
@@ -316,17 +393,21 @@ function InvoiceRow(props: {
   }
 
   return (
-    <div className="card nested desk-invoice">
+    <div className={`card nested desk-invoice${slipReview ? " is-slip-review" : ""}`}>
       <div className="desk-hero">
         <strong className="desk-amount">{formatAmount(inv.total, ccy)}</strong>
         <span className={`pill status-${inv.status}`}>
-          {paid ? `paid${inv.paymentMethod ? ` · ${METHOD_LABEL[inv.paymentMethod]}` : ""}` : inv.status.replace("_", " ")}
+          {paid
+            ? `paid${inv.paymentMethod ? ` · ${METHOD_LABEL[inv.paymentMethod]}` : ""}`
+            : slipReview
+              ? "Slip uploaded — review"
+              : "unpaid"}
         </span>
       </div>
       <p>
         <strong>{inv.guestName}</strong>
-        {inv.guestPhone ? ` · ${inv.guestPhone}` : ""}
         {inv.guestEmail ? ` · ${inv.guestEmail}` : " · no email"}
+        {inv.guestPhone ? ` · ${inv.guestPhone}` : ""}
         {" · "}
         <button
           type="button"
@@ -344,6 +425,46 @@ function InvoiceRow(props: {
           </>
         )}
       </p>
+
+      {/* 1-click slip review + instant confirmation bar */}
+      {inv.hasPayslip && (
+        <div className="desk-slip-review">
+          <button
+            type="button"
+            className="desk-slip-thumb-btn"
+            onClick={() => onPreviewSlip(inv)}
+            title="Click to inspect full-size payment slip"
+          >
+            {inv.payslipIsPdf ? (
+              <span className="desk-slip-pdf-badge">PDF Slip</span>
+            ) : (
+              <img
+                src={slipUrl}
+                alt={`Payment slip thumbnail for ${inv.guestName}`}
+                className="desk-slip-thumb"
+                loading="lazy"
+              />
+            )}
+            <span className="desk-slip-zoom">Inspect slip</span>
+          </button>
+          <div className="desk-slip-actions">
+            {!paid && (
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => onConfirm(inv.id, "promptpay", false)}
+              >
+                ✓ Confirm payment received{hasVouchers && inv.guestEmail ? " & email vouchers" : ""}
+              </button>
+            )}
+            <button type="button" className="button secondary" onClick={() => onPreviewSlip(inv)}>
+              Preview slip
+            </button>
+          </div>
+        </div>
+      )}
+
       <ul className="stack">
         {inv.lines.map((l) => {
           const checked = optimistic[l.itemId] ?? Boolean(l.handedOverAt);
@@ -373,6 +494,15 @@ function InvoiceRow(props: {
             </li>
           );
         })}
+        {(inv.gewerke ?? []).map((g) => (
+          <li key={g.gewerkId} className="line-row">
+            <span>
+              {g.title} — {formatAmount(g.amount, ccy)}
+              {g.projectTitle ? ` · ${g.projectTitle}` : ""}
+            </span>
+            <span className="pill">school Gewerk</span>
+          </li>
+        ))}
         {(inv.donations ?? []).map((d) => (
           <li key={d.needId} className="line-row">
             <span>
@@ -384,11 +514,15 @@ function InvoiceRow(props: {
           </li>
         ))}
       </ul>
-      {(inv.donations?.length ?? 0) > 0 && (
+      {((inv.donations?.length ?? 0) > 0 || (inv.gewerke?.length ?? 0) > 0) && (
         <p className="muted">
-          Lots {formatAmount(inv.lotsTotal ?? inv.lines.reduce((s, l) => s + l.amount, 0), ccy)}
-          {" · "}
-          Donations {formatAmount(inv.donationsTotal ?? inv.donations!.reduce((s, d) => s + d.amount, 0), ccy)}
+          {inv.lines.length > 0 && `Lots ${formatAmount(inv.lotsTotal ?? inv.lines.reduce((s, l) => s + l.amount, 0), ccy)}`}
+          {inv.lines.length > 0 && (inv.gewerke?.length ?? 0) > 0 ? " · " : ""}
+          {(inv.gewerke?.length ?? 0) > 0 &&
+            `Gewerke ${formatAmount(inv.gewerkeTotal ?? inv.gewerke!.reduce((s, g) => s + g.amount, 0), ccy)}`}
+          {(inv.lines.length > 0 || (inv.gewerke?.length ?? 0) > 0) && (inv.donations?.length ?? 0) > 0 ? " · " : ""}
+          {(inv.donations?.length ?? 0) > 0 &&
+            `Donations ${formatAmount(inv.donationsTotal ?? inv.donations!.reduce((s, d) => s + d.amount, 0), ccy)}`}
           {inv.donationChannelLabel ? ` · ${inv.donationChannelLabel}` : ""}
           {inv.donationChannelSource === "override" ? " (override)" : ""}
           {inv.receiptName ? ` · receipt name: ${inv.receiptName}` : ""}
@@ -397,17 +531,7 @@ function InvoiceRow(props: {
       {pdfWarning && <p className="banner warn">{pdfWarning}</p>}
       {desk && <p className="banner">{desk}</p>}
       <div className="row">
-        {inv.hasPayslip && (
-          <a
-            className="button secondary"
-            href={`${API_BASE}/api/host/invoices/${inv.id}/payslip`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            View payslip
-          </a>
-        )}
-        {!paid && (
+        {!paid && !inv.hasPayslip && (
           <>
             <label>
               Method
@@ -429,7 +553,7 @@ function InvoiceRow(props: {
               disabled={busy || (needsSlipCheck && !withoutSlip)}
               onClick={() => onConfirm(inv.id, method, needsSlipCheck && withoutSlip)}
             >
-              Mark paid{hasVouchers && inv.guestEmail ? " & email vouchers" : ""}
+              Confirm payment received{hasVouchers && inv.guestEmail ? " & email vouchers" : ""}
             </button>
           </>
         )}
@@ -465,20 +589,18 @@ export function InvoicesCard(props: {
   const ccy = parseCurrency(props.currency);
   const tz = props.timezone || DEFAULT_EVENT_TZ;
   const [filter, setFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<DeskStatusFilter>("all");
+  const [previewInv, setPreviewInv] = useState<HostInvoice | null>(null);
   const [updatedAt, setUpdatedAt] = useState(() => Date.now());
   useEffect(() => {
     setUpdatedAt(Date.now());
   }, [invoices]);
-  const q = filter.trim().toLowerCase();
-  const digits = q.replace(/\D/g, "");
-  const shown = q
-    ? invoices.filter(
-        (i) =>
-          i.guestName.toLowerCase().includes(q) ||
-          (i.guestEmail ?? "").toLowerCase().includes(q) ||
-          (digits.length >= 3 && (i.guestPhone ?? "").replace(/\D/g, "").includes(digits)),
-      )
-    : invoices;
+
+  const slipReviewCount = invoices.filter((i) => i.status === "payslip_uploaded").length;
+  const unpaidCount = invoices.filter((i) => i.status === "unpaid").length;
+  const paidCount = invoices.filter((i) => i.status === "paid").length;
+  const shown = filterDeskInvoices(invoices, statusFilter, filter);
+
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -490,14 +612,71 @@ export function InvoicesCard(props: {
           Refresh
         </button>
       </div>
-      <p className="muted">One invoice per winning guest. Mark paid first, then tick each item as you hand it over.</p>
+      <p className="muted">
+        One combined invoice per guest (won auction lots + school building Gewerke + donations).
+        Inspect uploaded slips and confirm payment in one click.
+      </p>
+      {slipReviewCount > 0 && statusFilter !== "slip_review" && (
+        <div className="banner desk-slip-alert">
+          <span>
+            <strong>{slipReviewCount}</strong>{" "}
+            {slipReviewCount === 1 ? "payment slip uploaded — awaiting review" : "payment slips uploaded — awaiting review"}
+          </span>
+          <button type="button" className="button" onClick={() => setStatusFilter("slip_review")}>
+            Review slips ({slipReviewCount})
+          </button>
+        </div>
+      )}
       {invoices.length > 0 && (
-        <label>
-          Find guest
-          <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Name, phone or email" />
-        </label>
+        <>
+          <div className="desk-filter-bar" role="tablist" aria-label="Filter invoices by status">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === "all"}
+              className={`desk-filter-btn${statusFilter === "all" ? " is-active" : ""}`}
+              onClick={() => setStatusFilter("all")}
+            >
+              All ({invoices.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === "slip_review"}
+              className={`desk-filter-btn is-review${statusFilter === "slip_review" ? " is-active" : ""}${slipReviewCount > 0 ? " has-pending" : ""}`}
+              onClick={() => setStatusFilter("slip_review")}
+            >
+              Slip uploaded — review ({slipReviewCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === "unpaid"}
+              className={`desk-filter-btn${statusFilter === "unpaid" ? " is-active" : ""}`}
+              onClick={() => setStatusFilter("unpaid")}
+            >
+              Unpaid ({unpaidCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === "paid"}
+              className={`desk-filter-btn${statusFilter === "paid" ? " is-active" : ""}`}
+              onClick={() => setStatusFilter("paid")}
+            >
+              Paid ({paidCount})
+            </button>
+          </div>
+          <label>
+            Find guest
+            <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Name, email or phone" />
+          </label>
+        </>
       )}
       {invoices.length === 0 && <p className="muted">No invoices yet (created when the auction closes).</p>}
+      {invoices.length > 0 && shown.length === 0 && (
+        <p className="muted">No invoices match this filter.</p>
+      )}
       {shown.map((inv) => (
         <InvoiceRow
           key={inv.id}
@@ -506,11 +685,21 @@ export function InvoicesCard(props: {
           ccy={ccy}
           tz={tz}
           eventCode={props.eventCode}
+          onPreviewSlip={setPreviewInv}
           onConfirm={props.onConfirm}
           onHandover={props.onHandover}
           onSendEmail={props.onSendEmail}
         />
       ))}
+      {previewInv && (
+        <SlipPreviewModal
+          inv={previewInv}
+          ccy={ccy}
+          busy={busy}
+          onClose={() => setPreviewInv(null)}
+          onConfirm={props.onConfirm}
+        />
+      )}
     </div>
   );
 }
@@ -526,6 +715,11 @@ export function EventStatusSummary(props: { code: string; summary: InvoiceSummar
       {s ? (
         <div className="status-summary">
           <span><strong>{s.paid}/{s.invoices}</strong> invoices paid</span>
+          {(s.slipsAwaitingReview ?? 0) > 0 && (
+            <span className="pill status-payslip_uploaded">
+              {s.slipsAwaitingReview} slip{s.slipsAwaitingReview === 1 ? "" : "s"} awaiting review
+            </span>
+          )}
           <span><strong>{formatAmount(s.paidAmount, ccy)}</strong> of {formatAmount(s.totalAmount, ccy)} collected</span>
           <span><strong>{s.handedOver}/{s.items}</strong> items handed over</span>
         </div>
