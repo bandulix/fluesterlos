@@ -65,8 +65,8 @@ describe("bidding rules", () => {
   });
 });
 
-describe("buy now", () => {
-  it("rejects buyNow <= startingBid at item creation", async () => {
+describe("buy now disabled for Typ A classic auctions", () => {
+  it("rejects setting buyNow at event creation", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/host/events",
@@ -75,78 +75,42 @@ describe("buy now", () => {
         title: "Bad",
         startsAt: new Date(Date.now() - 60_000).toISOString(),
         endsAt: new Date(Date.now() + 3_600_000).toISOString(),
-        items: [{ title: "X", startingBid: 1000, minIncrement: 100, buyNow: 1000 }],
+        items: [{ title: "X", startingBid: 1000, minIncrement: 100, buyNow: 2000 }],
       },
     });
     expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/disabled/i);
   });
 
-  it("ends the item: no more bids after a buy-now", async () => {
+  it("rejects POST /buy-now with 410", async () => {
     const { code, items } = await createOpenEvent(app, cookie, [
-      { title: "Brunch", startingBid: 500, minIncrement: 50, buyNow: 2000 },
+      { title: "Brunch", startingBid: 500, minIncrement: 50 },
     ]);
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/items/${items[0].id}/buy-now`,
+      payload: {},
+    });
+    expect(res.statusCode).toBe(410);
+    expect(res.json().error).toMatch(/disabled/i);
+  });
+
+  it("ignores legacy buy_now column in DB so bidding stays open and highest-bidder-wins", async () => {
+    const { code, items } = await createOpenEvent(app, cookie, [
+      { title: "Legacy", startingBid: 500, minIncrement: 100 },
+    ]);
+    await pool.query("UPDATE items SET buy_now = 1000 WHERE id = $1", [items[0].id]);
     const a = await joinGuest(app, code, ph(1));
     const b = await joinGuest(app, code, ph(2));
-    expect((await bid(app, code, a.token, items[0].id, 500)).statusCode).toBe(200);
+    const first = await bid(app, code, a.token, items[0].id, 1500);
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ amount: 1500, buyNow: false });
 
-    const buy = await bid(app, code, b.token, items[0].id, 2000);
-    expect(buy.statusCode).toBe(200);
-    expect(buy.json()).toMatchObject({ amount: 2000, buyNow: true });
-
-    const after = await bid(app, code, a.token, items[0].id, 2500);
-    expect(after.statusCode).toBe(409);
-    expect(after.json()).toMatchObject({ sold: true });
+    const second = await bid(app, code, b.token, items[0].id, 2000);
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toMatchObject({ amount: 2000, buyNow: false });
 
     const live = (await app.inject({ method: "GET", url: `/api/events/${code}` })).json();
-    expect(live.items[0]).toMatchObject({ highBid: 2000, soldViaBuyNow: true });
-  });
-
-  it("records an amount above buy-now at the buy-now price", async () => {
-    const { code, items } = await createOpenEvent(app, cookie, [
-      { title: "Brunch", startingBid: 500, minIncrement: 50, buyNow: 2000 },
-    ]);
-    const a = await joinGuest(app, code, ph(1));
-    const res = await bid(app, code, a.token, items[0].id, 999999);
-    expect(res.statusCode).toBe(200);
-    expect(res.json().amount).toBe(2000);
-  });
-
-  it("buy-now is still allowed when it is below the next normal increment but above the high bid", async () => {
-    const { code, items } = await createOpenEvent(app, cookie, [
-      { title: "Onsen", startingBid: 500, minIncrement: 300, buyNow: 1000 },
-    ]);
-    const a = await joinGuest(app, code, ph(1));
-    const b = await joinGuest(app, code, ph(2));
-    expect((await bid(app, code, a.token, items[0].id, 500)).statusCode).toBe(200);
-    expect((await bid(app, code, a.token, items[0].id, 800)).statusCode).toBe(200); // high 800, next 1100
-    const buy = await bid(app, code, b.token, items[0].id, 1000);
-    expect(buy.statusCode).toBe(200);
-    expect(buy.json().amount).toBe(1000);
-  });
-
-  it("never accepts a buy-now below the current high bid (legacy data with high >= buy-now)", async () => {
-    const { code, items } = await createOpenEvent(app, cookie, [
-      { title: "Legacy", startingBid: 500, minIncrement: 100, buyNow: 2000 },
-    ]);
-    const a = await joinGuest(app, code, ph(1));
-    const b = await joinGuest(app, code, ph(2));
-    // Simulate a DB from before the fix: a high bid above buy-now already exists.
-    await pool.query("INSERT INTO bids (item_id, guest_id, amount) VALUES ($1, $2, 3000)", [items[0].id, a.id]);
-    const res = await bid(app, code, b.token, items[0].id, 2000);
-    expect(res.statusCode).toBe(409);
-    const { rows } = await pool.query("SELECT MAX(amount)::float AS m, COUNT(*)::int AS c FROM bids");
-    expect(rows[0]).toEqual({ m: 3000, c: 1 });
-  });
-
-  it("concurrent buy-now attempts: exactly one succeeds", async () => {
-    const { code, items } = await createOpenEvent(app, cookie, [
-      { title: "Jersey", startingBid: 1000, minIncrement: 100, buyNow: 5000 },
-    ]);
-    const guests = await Promise.all(
-      Array.from({ length: 8 }, (_, i) => joinGuest(app, code, `0811${String(i).padStart(6, "0")}`)),
-    );
-    const results = await Promise.all(guests.map((g) => bid(app, code, g.token, items[0].id, 5000)));
-    expect(results.filter((r) => r.statusCode === 200)).toHaveLength(1);
-    expect(results.filter((r) => r.statusCode === 409)).toHaveLength(7);
+    expect(live.items[0]).toMatchObject({ highBid: 2000, buyNow: null, soldViaBuyNow: false });
   });
 });

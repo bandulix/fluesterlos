@@ -2,10 +2,21 @@
  * Payment-desk texts (pure, unit-tested): what the desk has to hand over, and warnings.
  */
 
-export type PaymentMethod = "cash" | "bank_transfer" | "promptpay";
+export type PaymentMethod = "cash" | "bank_transfer" | "promptpay" | "qr" | "manual";
+
+export type PaymentStatusAction = "paid" | "partial";
+
+export type ConfirmPaymentOptions = {
+  status?: PaymentStatusAction;
+  method: PaymentMethod;
+  confirmedWithoutSlip?: boolean;
+  paidAmount?: number | null;
+  note?: string;
+};
 
 export type HostInvoice = {
   id: string;
+  participantRef?: string;
   guestId: string;
   guestName: string;
   guestFirstName?: string | null;
@@ -13,7 +24,9 @@ export type HostInvoice = {
   guestEmail: string | null;
   guestPhone: string | null;
   total: number;
-  status: "unpaid" | "payslip_uploaded" | "paid";
+  paidAmount?: number | null;
+  paymentNote?: string;
+  status: "unpaid" | "payslip_uploaded" | "partial" | "paid";
   paymentMethod: PaymentMethod | null;
   paidBy: string | null;
   hasPayslip: boolean;
@@ -41,9 +54,9 @@ export type HostInvoice = {
   donations?: Array<{ needId: string; title: string; beneficiary: string; amount: number }>;
 };
 
-export type DeskStatusFilter = "all" | "slip_review" | "unpaid" | "paid";
+export type DeskStatusFilter = "all" | "slip_review" | "partial" | "unpaid" | "paid";
 
-/** Filters invoices by status tab (including "Slip uploaded — review") and guest search text. */
+/** Filters invoices by status tab (including "Slip uploaded — review" and "Partial") and guest search text. */
 export function filterDeskInvoices(
   invoices: HostInvoice[],
   statusFilter: DeskStatusFilter,
@@ -51,6 +64,7 @@ export function filterDeskInvoices(
 ): HostInvoice[] {
   const byStatus = invoices.filter((inv) => {
     if (statusFilter === "slip_review") return inv.status === "payslip_uploaded";
+    if (statusFilter === "partial") return inv.status === "partial";
     if (statusFilter === "unpaid") return inv.status === "unpaid";
     if (statusFilter === "paid") return inv.status === "paid";
     return true;
@@ -61,7 +75,9 @@ export function filterDeskInvoices(
   return byStatus.filter(
     (i) =>
       i.guestName.toLowerCase().includes(q) ||
+      (i.participantRef ?? "").toLowerCase().includes(q) ||
       (i.guestEmail ?? "").toLowerCase().includes(q) ||
+      (i.paymentNote ?? "").toLowerCase().includes(q) ||
       (digits.length >= 3 && (i.guestPhone ?? "").replace(/\D/g, "").includes(digits)),
   );
 }

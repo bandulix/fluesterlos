@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, clearGuestToken, getGuestToken, GuestMe, LiveItem, maskPhone, Need } from "../lib/api";
+import { api, apiIdempotent, clearGuestToken, createIdempotencyKey, getGuestToken, GuestMe, LiveItem, maskPhone, Need } from "../lib/api";
 import { joinPathWithDeepLink } from "../lib/joinLogic";
 import { pledgedNeedIds, pledgeTotal, raisedSplit, recognitionMoves } from "../lib/pledgeLogic";
 import { formatAmount, parseCurrency } from "../lib/money";
@@ -24,7 +24,10 @@ import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
 import { Toast, ToastMessage } from "../components/Toast";
 import { BrandFooter } from "../components/BrandFooter";
+import { MyTotalBar } from "../components/MyTotalBar";
+import { useBottomBarSpace } from "../guest/useBottomBarSpace";
 import { GuestHeader } from "../guest/GuestHeader";
+import { ConnectionBanner } from "../guest/ConnectionBanner";
 import { ItemCard } from "../guest/ItemCard";
 import { FilterChips } from "../guest/FilterChips";
 import { NameNudge } from "../guest/NameNudge";
@@ -51,6 +54,15 @@ function agoLabel(iso: string, now: number): string {
   return t(ago.key, ago.n != null ? { n: ago.n } : undefined);
 }
 
+function BottomStack({ children }: { children: React.ReactNode }) {
+  const ref = useBottomBarSpace<HTMLDivElement>();
+  return (
+    <div ref={ref} className="g-bottom-stack">
+      {children}
+    </div>
+  );
+}
+
 const nudgeKey = (code: string) => `fl_name_nudge_${code.toLowerCase()}`;
 const prefetchInvoice = () => import("./InvoicePage");
 
@@ -62,10 +74,12 @@ export function BidPage() {
   const deepItemId = searchParams.get("item");
   const deepHandled = useRef<string | null>(null);
   const token = getGuestToken(code);
-  const { live, error, flashKey, lastBid, lastPledge, pledgeKey, clockOffsetMs } = useLive(code);
+  const { live, error, connectionState, refresh, flashKey, lastBid, lastPledge, pledgeKey, extendedKey, clockOffsetMs } = useLive(code);
   const now = useNow(clockOffsetMs);
+  const [antiSnipeExtended, setAntiSnipeExtended] = useState(false);
   const [me, setMe] = useState<GuestMe | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, number>>({});
   const [filter, setFilter] = useState<FilterKey>("all");
   const [category, setCategory] = useState<"auction" | "donate" | "donors">("auction");
@@ -147,6 +161,14 @@ export function BidPage() {
     const id = window.setTimeout(() => setFlashId(null), 900);
     return () => window.clearTimeout(id);
   }, [flashKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Anti-sniping +2 min extension indicator (from SSE broadcast).
+  useEffect(() => {
+    if (!extendedKey) return;
+    setAntiSnipeExtended(true);
+    const id = window.setTimeout(() => setAntiSnipeExtended(false), 20_000);
+    return () => window.clearTimeout(id);
+  }, [extendedKey]);
 
   const eventStatus = live ? statusAt(live.event, now) : "scheduled";
   useEffect(() => {
@@ -275,16 +297,32 @@ export function BidPage() {
   const onBid = useCallback(
     async (it: LiveItem, amount: number) => {
       const ccy = parseCurrency(live?.event.currency);
+      const idempotencyKey = createIdempotencyKey();
       setBusyId(it.id);
+      setRetryingId(null);
       try {
-        const res = await api<{ bidId?: string; undoSeconds?: number; outbid?: boolean }>(
+        const res = await apiIdempotent<{
+          bidId?: string;
+          undoSeconds?: number;
+          outbid?: boolean;
+          extended?: boolean;
+          endsAt?: string;
+          idempotentReplay?: boolean;
+        }>(
           `/api/events/${code}/bids`,
           { method: "POST", body: JSON.stringify({ itemId: it.id, amount }) },
-          token,
+          {
+            guestToken: token,
+            idempotencyKey,
+            maxRetries: 2,
+            onRetry: () => setRetryingId(it.id),
+          },
         );
         if (res.outbid) setOutbid(it.id);
-        const bought = it.buyNow != null && amount >= it.buyNow;
-        const text = bought ? t("bid.boughtNow", { title: it.title }) : t("bid.placedShort", { amount: formatAmount(amount, ccy), title: it.title });
+        if (res.extended) setAntiSnipeExtended(true);
+        const text = res.extended
+          ? t("bid.extendedToast")
+          : t("bid.placedShort", { amount: formatAmount(amount, ccy), title: it.title });
         // Accidental-tap protection without an extra confirm step: a few seconds to take it back.
         const bidId = res.bidId;
         setToast(
@@ -303,14 +341,14 @@ export function BidPage() {
         await loadMe().catch(() => undefined);
       } catch (err) {
         const body = (err as BidError).body;
-        if (body?.sold) say(t("bid.sold"));
-        else if (body?.outbid && body.minNext != null) {
+        if (body?.outbid && body.minNext != null) {
           const text = t("bid.tooLow", { amount: formatAmount(Number(body.minNext), ccy) });
           setNotice({ id: it.id, text });
           setChosen((c) => ({ ...c, [it.id]: Number(body.minNext) }));
         } else say((err as Error).message);
       } finally {
         setBusyId(null);
+        setRetryingId(null);
       }
     },
     [code, token, live?.event.currency, loadMe, outbid, undoBid, say],
@@ -387,7 +425,7 @@ export function BidPage() {
   const outbidVisible = Boolean(outbidItem && eventStatus === "open");
 
   return (
-    <section className={`g-page g-board${showNudge ? " has-sheet" : ""}${toast ? " has-toast" : ""}`}>
+    <section className={`g-page g-board${showNudge ? " has-sheet" : ""}${toast ? " has-toast" : ""}${me?.guest ? " has-total-bar" : ""}`}>
       <GuestHeader
         title={live.event.title}
         status={eventStatus}
@@ -396,6 +434,7 @@ export function BidPage() {
         now={now}
         timezone={live.event.timezone}
         closedEarly={live.event.closedEarly}
+        extendedNotice={antiSnipeExtended}
         menu={
           me?.guest ? (
             <GuestMenu
@@ -409,6 +448,8 @@ export function BidPage() {
           ) : null
         }
       />
+
+      <ConnectionBanner state={connectionState} onRetry={() => void refresh()} />
 
       {(() => {
         const lost = live.items.find((it) => watched.includes(it.id) && statuses?.[it.id] === "outbid" && outbid !== it.id);
@@ -551,6 +592,10 @@ export function BidPage() {
           </Link>
         </nav>
 
+        {eventStatus !== "closed" && (
+          <p className="g-checkout-note">{t("checkout.earlyNote")}</p>
+        )}
+
         <div className="g-switch" role="tablist" aria-label={t("cat.label")}>
           <button type="button" role="tab" aria-selected={category === "auction"} className={category === "auction" ? "is-active" : ""} onClick={() => setCategory("auction")}>
             {t("cat.auction")}
@@ -652,9 +697,11 @@ export function BidPage() {
                 eventStatus={eventStatus}
                 chosen={chosen[it.id]}
                 busy={busyId === it.id}
+                retrying={retryingId === it.id}
                 highlight={flashId === it.id}
                 notice={notice?.id === it.id ? notice.text : null}
                 leadAgo={ago}
+                now={now}
                 remainingMs={remaining}
                 totalMs={Math.max(1, Date.parse(live.event.endsAt) - Date.parse(live.event.startsAt))}
                 watching={watched.includes(it.id)}
@@ -667,7 +714,20 @@ export function BidPage() {
                 }}
                 onOpenHistory={() => {
                   setHistoryFor(it.id);
-                  setHistory(null);
+                  setHistory(
+                    it.bidHistory && it.bidHistory.length > 0
+                      ? {
+                          bids: it.bidHistory.map((h, idx) => ({
+                            rank: idx + 1,
+                            amount: h.amount,
+                            name: h.bidderName,
+                            mine: false,
+                            createdAt: h.createdAt,
+                          })),
+                          soClose: null,
+                        }
+                      : null,
+                  );
                   api<{ bids: HistoryBid[]; soClose: { amount: number } | null }>(
                     `/api/events/${code}/items/${it.id}/bids`,
                     {},
@@ -739,18 +799,38 @@ export function BidPage() {
       </div>
 
       {eventStatus !== "closed" && !showNudge && <InstallHint hasBid={hasBid} suppressed={outbidVisible || toast != null} />}
-      {category === "auction" && eventStatus === "open" && !historyFor && !maxFor && (() => {
-        const openItems = live.items.filter((it) => !it.closed && !it.soldViaBuyNow);
-        const lot = openItems.find((it) => it.id === liveLot) ?? openItems[0];
-        if (!lot) return null;
+      {(() => {
+        const openItems = live.items.filter((it) => !it.closed);
+        const activeLot =
+          category === "auction" && eventStatus === "open" && !historyFor && !maxFor
+            ? (openItems.find((it) => it.id === liveLot) ?? openItems[0] ?? null)
+            : null;
+        const showTotalBar = Boolean(me?.guest && !historyFor && !maxFor);
+        if (!showTotalBar && !activeLot) return null;
         return (
-          <BidBar
-            title={lot.title}
-            min={minNextBid(lot)}
-            ccy={ccy}
-            busy={busyId === lot.id}
-            onBid={(amount) => onBid(lot, amount)}
-          />
+          <BottomStack>
+            {showTotalBar && me && (
+              <MyTotalBar
+                stacked
+                live={live}
+                me={me}
+                ccy={ccy}
+                eventStatus={eventStatus}
+                invoiceHref={owes ? `/e/${code}/invoice` : undefined}
+              />
+            )}
+            {activeLot && (
+              <BidBar
+                stacked
+                title={activeLot.title}
+                min={minNextBid(activeLot)}
+                ccy={ccy}
+                busy={busyId === activeLot.id}
+                retrying={retryingId === activeLot.id}
+                onBid={(amount) => onBid(activeLot, amount)}
+              />
+            )}
+          </BottomStack>
         );
       })()}
       {historyFor && history && (

@@ -187,10 +187,10 @@ describe("item edit / delete", () => {
   it("edits everything before bids; after a bid prices/type lock but title and sponsor still change", async () => {
     const { code, items } = await createOpenEvent(app, cookie, [{ title: "Spa", startingBid: 1000, minIncrement: 100 }]);
     const id = items[0].id;
-    const r1 = await patchItem(code, id, { title: "Spa day", startingBid: "1500", minIncrement: "250", buyNow: "5000", kind: "physical", sponsorName: "Grand Hotel" });
+    const r1 = await patchItem(code, id, { title: "Spa day", startingBid: "1500", minIncrement: "250", kind: "physical", sponsorName: "Grand Hotel" });
     expect(r1.statusCode).toBe(200);
-    expect(r1.json().items[0]).toMatchObject({ title: "Spa day", startingBid: 1500, minIncrement: 250, buyNow: 5000, kind: "physical", sponsor: { name: "Grand Hotel" } });
-    expect((await patchItem(code, id, { buyNow: "1000" })).statusCode).toBe(400); // buy-now must exceed start
+    expect(r1.json().items[0]).toMatchObject({ title: "Spa day", startingBid: 1500, minIncrement: 250, buyNow: null, kind: "physical", sponsor: { name: "Grand Hotel" } });
+    expect((await patchItem(code, id, { buyNow: "5000" })).statusCode).toBe(400); // buy-now is disabled for classic auctions
 
     const g = await joinGuest(app, code, ph(1), "Anna");
     expect((await bid(app, code, g.token, id, 1500)).statusCode).toBe(200);

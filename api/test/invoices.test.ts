@@ -305,4 +305,69 @@ describe("invoices after close", () => {
     expect(allPack.statusCode).toBe(200);
     expect(allPack.rawPayload.subarray(0, 5).toString("ascii")).toBe("%PDF-");
   });
+
+  it("supports static QR checkout with FL-XXX participantRef, partial payment + note persistence, and final QR/manual payment", async () => {
+    const boundary = "----flqr";
+    const qrBody =
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="static-qr.png"\r\n` +
+      `Content-Type: image/png\r\n\r\nPNGQR\r\n--${boundary}--\r\n`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/host/settings/qr",
+          headers: { cookie, "content-type": `multipart/form-data; boundary=${boundary}` },
+          payload: qrBody,
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const { code, eventId, items, a } = await setup();
+    expect((await bid(app, code, a.token, items[0].id, 1500)).statusCode).toBe(200);
+    await closeEvent(eventId);
+
+    const gi = (await guestInvoice(code, a.token)).json();
+    expect(gi.invoice.participantRef).toMatch(/^FL-\d{3}$/);
+    expect(gi.payment).toMatchObject({
+      staticQrOnly: true,
+      hasHostQrImage: true,
+      hostQrImageUrl: `/api/events/${code}/payment-qr-image`,
+      participantRef: gi.invoice.participantRef,
+    });
+
+    const hostList = (await app.inject({ method: "GET", url: `/api/host/events/${code}/invoices`, headers: { cookie } })).json();
+    const invId = hostList.invoices[0].id as string;
+
+    const partial = await app.inject({
+      method: "POST",
+      url: `/api/host/invoices/${invId}/confirm-payment`,
+      headers: { cookie },
+      payload: { status: "partial", method: "manual", paidAmount: 500, note: "Deposit paid in cash" },
+    });
+    expect(partial.statusCode).toBe(200);
+    expect(partial.json()).toMatchObject({ status: "partial", paidAmount: 500, paymentNote: "Deposit paid in cash" });
+
+    const afterPartial = (await app.inject({ method: "GET", url: `/api/host/events/${code}/invoices`, headers: { cookie } })).json();
+    expect(afterPartial.summary.partial).toBe(1);
+    expect(afterPartial.summary.paidAmount).toBe(500);
+    expect(afterPartial.invoices[0]).toMatchObject({
+      status: "partial",
+      paidAmount: 500,
+      paymentNote: "Deposit paid in cash",
+      participantRef: gi.invoice.participantRef,
+    });
+
+    const paid = await app.inject({
+      method: "POST",
+      url: `/api/host/invoices/${invId}/confirm-payment`,
+      headers: { cookie },
+      payload: { status: "paid", method: "qr", confirmedWithoutSlip: true, note: "Remainder received via QR" },
+    });
+    expect(paid.statusCode).toBe(200);
+    expect(paid.json()).toMatchObject({
+      status: "paid",
+      paidAmount: 1500,
+      paymentNote: "Remainder received via QR",
+    });
+  });
 });

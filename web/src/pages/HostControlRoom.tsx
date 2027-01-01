@@ -19,6 +19,7 @@ export function HostControlRoom({
   onNextLevel,
   onCloseLot,
   onCloseAuction,
+  onCancelBid,
   confirmClose,
   onCancelClose,
   paddleSetup,
@@ -30,6 +31,7 @@ export function HostControlRoom({
   onNextLevel: () => void;
   onCloseLot: (itemId: string) => void;
   onCloseAuction: () => void;
+  onCancelBid?: (bidId: string, summary: string) => void;
   confirmClose?: boolean;
   onCancelClose?: () => void;
   paddleSetup?: ReactNode;
@@ -44,7 +46,9 @@ export function HostControlRoom({
     openLots: openLots.length,
   });
   const [lotId, setLotId] = useState(openLots[0]?.id ?? "");
+  const [confirmBidId, setConfirmBidId] = useState<string | null>(null);
   const chosen = openLots.some((it) => it.id === lotId) ? lotId : (openLots[0]?.id ?? "");
+  const recentCancelable = live.recentBids.filter((b): b is typeof b & { id: string } => Boolean(b.id)).slice(0, 8);
   const words = ev.title.trim().split(/\s+/).filter(Boolean);
   const last = words[words.length - 1] ?? "";
   const lead = words.slice(0, -1).join(" ");
@@ -155,6 +159,56 @@ export function HostControlRoom({
         )}
         <Link to={`/e/${ev.code}/engager`}>Open big screen</Link>
       </aside>
+
+      {onCancelBid && recentCancelable.length > 0 && (
+        <article className="host-card host-emergency-bids" aria-label="Recent bids">
+          <h3>Recent bids (cancel typo bid)</h3>
+          <ul className="host-bids-list">
+            {recentCancelable.map((b) => {
+              const summary = `${formatAmount(b.amount, ccy)} on “${b.itemTitle}” by ${b.guestName}`;
+              return (
+                <li key={b.id} className="host-bid-row">
+                  <span className="host-bid-info">
+                    <strong>{formatAmount(b.amount, ccy)}</strong> · {b.itemTitle} · <span className="muted">{b.guestName}</span>
+                  </span>
+                  {confirmBidId === b.id ? (
+                    <span className="row">
+                      <button
+                        type="button"
+                        className="button danger"
+                        disabled={busy}
+                        onClick={() => {
+                          setConfirmBidId(null);
+                          onCancelBid(b.id, summary);
+                        }}
+                      >
+                        Yes, cancel bid
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={busy}
+                        onClick={() => setConfirmBidId(null)}
+                      >
+                        Keep
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() => setConfirmBidId(b.id)}
+                    >
+                      Cancel typo bid
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </article>
+      )}
 
       {paddleSetup && <div className="host-studio-paddle">{paddleSetup}</div>}
     </section>

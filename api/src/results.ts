@@ -53,7 +53,13 @@ export function resultColumns(opts: ExportOptions = {}): ResultColumn[] {
   return opts.includeNotes ? RESULT_COLUMNS : RESULT_COLUMNS.filter((c) => c.key !== "notes");
 }
 
-const METHOD_LABEL: Record<string, string> = { cash: "Cash", bank_transfer: "Bank transfer", promptpay: "PromptPay" };
+const METHOD_LABEL: Record<string, string> = {
+  cash: "Cash",
+  manual: "Cash / Manual",
+  bank_transfer: "Bank transfer",
+  promptpay: "PromptPay",
+  qr: "QR",
+};
 
 export type PledgeExportRow = {
   need: string;

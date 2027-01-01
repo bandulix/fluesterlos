@@ -231,6 +231,7 @@ describe("handover", () => {
     expect(list.summary).toEqual({
       invoices: 1,
       paid: 1,
+      partial: 0,
       slipsAwaitingReview: 0,
       totalAmount: 2000,
       paidAmount: 2000,

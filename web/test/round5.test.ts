@@ -54,14 +54,14 @@ describe("big screen spotlight", () => {
       sub: "Won by Anna · 1 bid",
     });
   });
-  it("sub-line reflects that item's own state", () => {
+  it("sub-line reflects that item's own state (classic auctions only)", () => {
     const base = { highBid: 1000, startingBid: 1000, buyNow: null, highBidder: null };
     expect(spotlightText({ ...base, bidCount: 0 }, false)).toEqual({ label: "Starting bid", amount: 1000, sub: "No bids yet — be the first!" });
     expect(spotlightText({ ...base, bidCount: 3, highBid: 1500, highBidder: "Guest 4" }, false)).toEqual({ label: "Current bid", amount: 1500, sub: "Leading: Guest 4 · 3 bids" });
     expect(spotlightText({ ...base, bidCount: 1, highBidder: "Guest 4" }, true).sub).toBe("Won by Guest 4 · 1 bid");
-    expect(spotlightText({ ...base, startingBid: 3000, buyNow: 3000, highBid: 3000, bidCount: 0 }, false)).toMatchObject({ label: "Fixed price", amount: 3000 });
-    expect(spotlightText({ ...base, startingBid: 3000, buyNow: 3000, highBid: 3000, bidCount: 1, soldViaBuyNow: true, highBidder: "Guest 2" }, false)).toEqual({
-      label: "Sold at fixed price", amount: 3000, sub: "Bought by Guest 2",
+    expect(spotlightText({ ...base, startingBid: 3000, buyNow: 3000, highBid: 3000, bidCount: 0 }, false)).toMatchObject({ label: "Starting bid", amount: 3000 });
+    expect(spotlightText({ ...base, startingBid: 3000, buyNow: 3000, highBid: 3000, bidCount: 1, highBidder: "Guest 2" }, false)).toEqual({
+      label: "Current bid", amount: 3000, sub: "Leading: Guest 2 · 1 bid",
     });
   });
 });

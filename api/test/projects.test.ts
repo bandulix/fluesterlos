@@ -97,7 +97,7 @@ describe("project funding", () => {
     const cookie = await hostCookie(app);
     const { code, eventId, items } = await createOpenEvent(app, cookie, [
       { title: "Jersey", startingBid: 1000, minIncrement: 100 },
-      { title: "Vase", startingBid: 2000, minIncrement: 100, buyNow: 8000 },
+      { title: "Vase", startingBid: 2000, minIncrement: 100 },
     ]);
     const seeded = await app.inject({ method: "POST", url: `/api/host/events/${code}/projects/example`, headers: { cookie } });
     const project = seeded.json().live.projects[0];
@@ -112,11 +112,13 @@ describe("project funding", () => {
     expect(open.json().projects[0].raised).toBe(0);
 
     expect((await bid(app, code, guest.token, items[1].id, 8000)).statusCode).toBe(200);
-    const afterBuy = await app.inject({ method: "GET", url: `/api/events/${code}` });
-    expect(afterBuy.json().projects[0].auctionRaised).toBe(8000);
-    expect(afterBuy.json().projects[0].auctionLots).toBe(1);
-    expect(afterBuy.json().projects[0].pledged).toBe(0);
-    expect(afterBuy.json().projects[0].gewerke.every((g: { raised: number }) => g.raised === 0)).toBe(true);
+    // Closing that lot awards it immediately while the other lot stays open.
+    expect((await app.inject({ method: "POST", url: `/api/host/events/${code}/items/${items[1].id}/close`, headers: { cookie } })).statusCode).toBe(200);
+    const afterCloseLot = await app.inject({ method: "GET", url: `/api/events/${code}` });
+    expect(afterCloseLot.json().projects[0].auctionRaised).toBe(8000);
+    expect(afterCloseLot.json().projects[0].auctionLots).toBe(1);
+    expect(afterCloseLot.json().projects[0].pledged).toBe(0);
+    expect(afterCloseLot.json().projects[0].gewerke.every((g: { raised: number }) => g.raised === 0)).toBe(true);
 
     await closeEvent(eventId);
     const closed = await app.inject({ method: "GET", url: `/api/events/${code}` });

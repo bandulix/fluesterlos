@@ -1,4 +1,32 @@
 import type { GuestMe, LiveItem } from "./api";
+import type { Currency } from "./money";
+
+export type QuickBidChip = {
+  kind: "min" | "plus";
+  amount: number;
+  delta: number;
+};
+
+const QUICK_BID_INCREMENTS: Record<Currency, [number, number]> = {
+  THB: [500, 1000],
+  EUR: [20, 50],
+  USD: [20, 50],
+};
+
+/**
+ * 1-tap quick-bid chips for Typ A lots: minimum next bid (`minNext`), plus two
+ * currency-appropriate increments (e.g. +500 / +1,000 for THB, +20 / +50 for EUR/USD).
+ */
+export function quickBidChips(minNext: number, currency: Currency = "THB"): QuickBidChip[] {
+  const base = Math.round(Math.max(0, minNext) * 100) / 100;
+  if (!(base > 0)) return [];
+  const [step1, step2] = QUICK_BID_INCREMENTS[currency] ?? QUICK_BID_INCREMENTS.THB;
+  return [
+    { kind: "min", amount: base, delta: 0 },
+    { kind: "plus", amount: Math.round((base + step1) * 100) / 100, delta: step1 },
+    { kind: "plus", amount: Math.round((base + step2) * 100) / 100, delta: step2 },
+  ];
+}
 
 export type ItemStatus = "winning" | "outbid" | null;
 export type FilterKey = "all" | "mine" | "winning" | "outbid" | "watching";
@@ -59,20 +87,18 @@ export function filterCounts(
   return c;
 }
 
-type Biddable = Pick<LiveItem, "bidCount" | "startingBid" | "highBid" | "minIncrement" | "buyNow">;
+type Biddable = Pick<LiveItem, "bidCount" | "startingBid" | "highBid" | "minIncrement"> & { buyNow?: number | null };
 
 /**
- * The amount on the big button: the guest's stepped amount, but never below the current minimum
- * (the high bid may have moved while they looked) and never above buy-now.
+ * The amount on the big button: the guest's stepped amount, never below the current minimum
+ * (the high bid may have moved while they looked). Classic auctions have no buy-now cap.
  */
 export function effectiveAmount(chosen: number | undefined, it: Biddable): number {
   const min = minNextBid(it);
-  let amount = chosen == null || chosen < min ? min : chosen;
-  if (it.buyNow != null && amount > it.buyNow) amount = Math.max(min, it.buyNow);
-  return amount;
+  return chosen == null || chosen < min ? min : chosen;
 }
 
-/** +/- stepper: one increment at a time, clamped to [minimum, buy-now]. */
+/** +/- stepper: one increment at a time, clamped at the minimum next bid. */
 export function stepAmount(current: number, dir: 1 | -1, it: Biddable): number {
   return effectiveAmount(current + dir * it.minIncrement, it);
 }
@@ -81,18 +107,18 @@ export function canStepDown(current: number, it: Biddable): boolean {
   return current > minNextBid(it);
 }
 
-export function canStepUp(current: number, it: Biddable): boolean {
-  return it.buyNow == null || current < it.buyNow;
+export function canStepUp(_current: number, _it: Biddable): boolean {
+  return true;
 }
 
-/** Fixed-price lot: buy-now equals the starting bid, so there is nothing to bid — only "Buy". */
-export function isFixedPrice(it: Pick<LiveItem, "buyNow" | "startingBid">): boolean {
-  return it.buyNow != null && it.buyNow === it.startingBid;
+/** Buy-now / fixed-price is disabled for Typ A classic auctions. */
+export function isFixedPrice(_it?: Pick<LiveItem, "buyNow" | "startingBid">): boolean {
+  return false;
 }
 
-/** When the next normal bid reaches buy-now, buy-now is the only (and cheaper) way to win. */
-export function onlyBuyNow(it: Biddable): boolean {
-  return it.buyNow != null && minNextBid(it) >= it.buyNow;
+/** Buy-now is disabled for Typ A classic auctions. */
+export function onlyBuyNow(_it?: Biddable): boolean {
+  return false;
 }
 
 /** Items that just went from "winning" to "outbid" (for the banner + vibration). */

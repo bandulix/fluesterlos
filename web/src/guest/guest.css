@@ -976,11 +976,17 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
   padding: 10px 0 4px; background: var(--card, #10182a);
 }
 .g-sheet-actions .g-primary, .g-sheet-actions .g-secondary { margin-top: 0; min-height: 56px; }
-.g-page.has-dock { padding-bottom: 96px; }
+.g-page.has-dock { padding-bottom: max(calc(132px + env(safe-area-inset-bottom, 0px)), var(--g-bottom-bar, 0px)); }
+.g-page.has-total-bar { padding-bottom: max(calc(148px + env(safe-area-inset-bottom, 0px)), var(--g-bottom-bar, 0px)); }
+.g-page.has-dock.has-total-bar { padding-bottom: max(calc(184px + env(safe-area-inset-bottom, 0px)), var(--g-bottom-bar, 0px)); }
 .g-pledge-dock {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
   background: color-mix(in srgb, var(--ink, #141414) 94%, transparent);
+}
+.g-pledge-dock.is-stacked {
+  position: static;
+  padding: 8px 14px calc(10px + env(safe-area-inset-bottom, 0px));
 }
 .g-pledge-dock .g-primary { margin-top: 0; }
 .g-partial { display: grid; gap: 6px; margin-top: 8px; }
@@ -1371,8 +1377,633 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
 @media (prefers-reduced-motion: reduce) {
   .g-join-school-bar > span,
   .g-school-strip,
-  .g-celebrate-banner {
+  .g-celebrate-banner,
+  .g-extended-banner {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* —— Classic auction anti-sniping extension & inline bid history —— */
+.g-timer.is-extended {
+  border-color: var(--accent, #f7a410);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+}
+.g-extended-banner {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent, #f7a410) 18%, var(--card-nested, #161e32));
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  color: var(--accent, #f7a410);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.g-bid-history {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--card-nested, #161e32);
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 14%, transparent);
+}
+.g-bid-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.g-bid-history-all {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent, #f7a410);
+}
+.g-bid-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.g-bid-history-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--muted, #94a3b8);
+}
+.g-bid-history-list li.is-lead {
+  color: var(--text-strong, #fff);
+  font-weight: 600;
+}
+.g-bid-history-who {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+.g-bid-history-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.g-bid-history-ago {
+  flex: none;
+  font-size: 0.74rem;
+  color: var(--muted, #94a3b8);
+}
+.g-bid-history-amt {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent, #f7a410);
+}
+
+/* —— Typ B Gewerk supporters list & fully-funded lock state —— */
+.g-gewerk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.g-gewerke button.is-funded {
+  border-color: color-mix(in srgb, var(--g-win, #34d399) 65%, transparent);
+  background: color-mix(in srgb, var(--g-win, #34d399) 8%, var(--card, #1e1e1e));
+}
+.g-progress.is-funded > span {
+  background: var(--g-win, #34d399);
+}
+.g-funded-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--g-win, #34d399);
+  color: var(--ink, #141414);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.g-sheet-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.g-gewerk-sheet-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 6px 0 10px;
+}
+.g-gewerk-remaining {
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+.g-gewerk-supporters {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--accent, #f7a410) 16%, transparent);
+}
+.g-gewerk-supporters-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted, #94a3b8);
+}
+.g-gewerk-supporters-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.g-supporter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--card-nested, #161e32);
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 22%, transparent);
+  font-size: 0.78rem;
+  color: var(--text-strong, #fff);
+}
+.g-supporter-pill.is-anon {
+  color: var(--muted, #94a3b8);
+  font-style: italic;
+}
+.g-supporter-pill strong {
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+.g-supporter-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted, #94a3b8);
+}
+.g-supporters-list li.is-anon .g-supporter-name {
+  color: var(--muted, #94a3b8);
+  font-style: italic;
+}
+.g-funded-lock {
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--g-win, #34d399) 16%, var(--card-nested, #161e32));
+  border: 1.5px solid var(--g-win, #34d399);
+  color: var(--text-strong, #fff);
+  padding: 10px 12px;
+}
+.g-pledge-disabled:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* —— Feature Cycle 3: Shared Bottom Stack, My Total Bar & My Overview Drawer —— */
+.g-bottom-stack {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 38;
+  width: min(var(--g-max, 560px), 100%);
+  margin: 0 auto;
+  display: grid;
+  background: var(--card, #10182a);
+  border-top: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 45%, var(--border, #2a3558));
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.45);
+}
+.g-bottom-stack > :last-child {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
+.g-bidbar.is-stacked {
+  position: static;
+  width: 100%;
+  margin: 0;
+  border-top: 1px solid var(--border, #2a3558);
+  box-shadow: none;
+  padding: 8px 14px 10px;
+}
+.g-page.has-toast > .toast {
+  z-index: 48;
+}
+
+.g-totalbar-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 38;
+  width: min(var(--g-max, 560px), 100%);
+  margin: 0 auto;
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--card, #10182a);
+  border-top: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 50%, var(--border, #2a3558));
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
+}
+.g-totalbar-wrap.is-stacked {
+  position: static;
+  width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 0;
+  box-shadow: none;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent, #f7a410) 14%, var(--card, #10182a)),
+    color-mix(in srgb, var(--brand-red, #d72228) 10%, var(--card, #10182a))
+  );
+}
+.g-totalbar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  min-height: 50px;
+  border-radius: 14px;
+  border: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  background: var(--card-nested, #161e32);
+  color: var(--text-strong, #fff);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.g-totalbar-split {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+.g-totalbar-metric {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.g-totalbar-metric small,
+.g-totalbar-total small {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted, #94a3b8);
+  line-height: 1.1;
+}
+.g-totalbar-metric strong {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--text-strong, #fff);
+  font-variant-numeric: tabular-nums;
+}
+.g-totalbar-total {
+  display: grid;
+  justify-items: end;
+  gap: 1px;
+  flex: none;
+  padding-left: 10px;
+  border-left: 1px solid color-mix(in srgb, var(--accent, #f7a410) 30%, transparent);
+}
+.g-totalbar-total strong {
+  font-size: 1.15rem;
+  font-weight: 900;
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.g-totalbar-chevron {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--accent, #f7a410);
+}
+
+/* My Overview modal/drawer */
+.g-overview-sheet {
+  display: grid;
+  gap: 10px;
+}
+.g-overview-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.g-overview-totals > div {
+  display: grid;
+  gap: 2px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--card-nested, #161e32);
+  border: 1px solid var(--border, #2a3558);
+}
+.g-overview-totals > div.is-grand {
+  border-color: var(--accent, #f7a410);
+  background: color-mix(in srgb, var(--accent, #f7a410) 14%, var(--card-nested, #161e32));
+}
+.g-overview-totals span {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted, #94a3b8);
+}
+.g-overview-totals strong {
+  font-size: 1.05rem;
+  color: var(--text-strong, #fff);
+  font-variant-numeric: tabular-nums;
+}
+.g-overview-totals > div.is-grand strong {
+  color: var(--accent, #f7a410);
+}
+.g-overview-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.g-overview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--card-nested, #161e32);
+  border: 1px solid var(--border, #2a3558);
+}
+.g-overview-row.is-leading,
+.g-overview-row.is-won {
+  border-color: color-mix(in srgb, var(--g-win, #34d399) 55%, transparent);
+}
+.g-overview-row.is-outbid {
+  border-color: color-mix(in srgb, var(--g-lose, #fb7185) 55%, transparent);
+}
+.g-overview-row.is-pledged {
+  border-color: color-mix(in srgb, var(--accent, #f7a410) 45%, transparent);
+}
+.g-overview-info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.g-overview-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.g-overview-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.g-overview-badge.is-leading {
+  background: var(--g-win, #34d399);
+  color: #052e1c;
+}
+.g-overview-badge.is-won {
+  background: #22c55e;
+  color: #052e16;
+}
+.g-overview-badge.is-outbid {
+  background: var(--g-lose, #fb7185);
+  color: #4c0519;
+}
+.g-overview-badge.is-pledged {
+  background: var(--accent, #f7a410);
+  color: var(--ink, #141414);
+}
+.g-overview-kind {
+  font-size: 0.74rem;
+  color: var(--muted, #94a3b8);
+}
+.g-overview-title {
+  color: var(--text-strong, #fff);
+  font-size: 0.95rem;
+  line-height: 1.25;
+}
+.g-overview-amount {
+  flex: none;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+.g-overview-amount.is-excluded {
+  color: var(--muted, #94a3b8);
+  text-decoration: line-through;
+}
+
+/* Typ A quick-bid chips (BidBar + ItemCard) */
+.g-bidbar-chips,
+.g-item-quick-bids {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.g-quick-bid-chip {
+  flex: 1 1 auto;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  background: var(--card-nested, #161e32);
+  color: var(--text-strong, #fff);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.g-quick-bid-chip.is-min {
+  border-color: var(--accent, #f7a410);
+  background: color-mix(in srgb, var(--accent, #f7a410) 18%, var(--card-nested, #161e32));
+  color: var(--accent, #f7a410);
+}
+.g-quick-bid-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Early consolidated checkout note */
+.g-checkout-note {
+  margin: 4px 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, #f7a410) 10%, var(--card, #10182a));
+  color: var(--text, #e2e8f0);
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
+/* Static QR Consolidated Checkout layout on InvoicePage */
+.g-static-qr-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  margin-top: 12px;
+  align-items: start;
+}
+@media (min-width: 480px) {
+  .g-static-qr-layout:not(.is-no-qr) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+.g-static-qr-media {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.g-static-qr-media .g-qr {
+  width: min(72vw, 240px);
+}
+.g-static-qr-details {
+  display: grid;
+  gap: 10px;
+}
+.g-static-qr-box {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--card-nested, #161e32);
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 35%, transparent);
+}
+.g-static-qr-amount {
+  font-size: 1.9rem;
+  line-height: 1.05;
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+.g-ref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.g-static-qr-ref {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  font-size: 1.4rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--text-strong, #fff);
+}
+.g-manual-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border-left: 3px solid var(--accent, #f7a410);
+  background: color-mix(in srgb, var(--accent, #f7a410) 12%, var(--card-nested, #161e32));
+  color: var(--text-strong, #fff);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+.g-pay-status.is-partial {
+  background: color-mix(in srgb, var(--accent, #f7a410) 22%, transparent);
+  color: var(--accent, #f7a410);
+  box-shadow: inset 0 0 0 1.5px var(--accent, #f7a410);
+}
+
+/* —— Feature Cycle 4: Offline / Reconnecting Banner, Retry Status & Manual Gewerk Lock —— */
+.g-conn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 auto;
+  width: min(var(--g-max, 560px), 100%);
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--accent, #f7a410) 16%, var(--card, #10182a));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent, #f7a410) 45%, transparent);
+  color: var(--text-strong, #fff);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.g-conn-banner.is-offline {
+  background: color-mix(in srgb, var(--brand-red, #d72228) 22%, var(--card, #10182a));
+  border-bottom-color: color-mix(in srgb, var(--brand-red, #d72228) 55%, transparent);
+}
+.g-conn-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #f7a410);
+}
+.g-conn-banner.is-offline .g-conn-dot {
+  background: var(--brand-red, #d72228);
+}
+.g-conn-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.g-conn-retry {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 60%, transparent);
+  background: transparent;
+  color: var(--text-strong, #fff);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.g-retrying-status {
+  margin: 6px 0 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent, #f7a410);
+  text-align: center;
+}
+.g-locked-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-red, #d72228) 88%, #000);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.g-gewerke button.is-host-locked {
+  border-color: color-mix(in srgb, var(--brand-red, #d72228) 55%, transparent);
+  background: color-mix(in srgb, var(--brand-red, #d72228) 8%, var(--card, #1e1e1e));
+}
+.g-host-lock-box {
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--brand-red, #d72228) 16%, var(--card-nested, #161e32));
+  border: 1.5px solid color-mix(in srgb, var(--brand-red, #d72228) 70%, transparent);
+  color: var(--text-strong, #fff);
+  padding: 10px 12px;
 }

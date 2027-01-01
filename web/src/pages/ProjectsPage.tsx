@@ -1,18 +1,37 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, assetUrl, clearGuestToken, getGuestToken, Gewerk, GuestMe, LivePayload, Project } from "../lib/api";
+import { api, apiIdempotent, assetUrl, clearGuestToken, createIdempotencyKey, getGuestToken, Gewerk, GuestMe, LivePayload, Project } from "../lib/api";
 import { joinPathWithDeepLink } from "../lib/joinLogic";
 import { SchoolBuilding } from "../guest/SchoolBuilding";
 import { formatAmount, parseCurrency } from "../lib/money";
 import { useLive } from "../lib/useLive";
 import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
-import { nextOpenTrade, quickPledgeChips, tradeProgress } from "../lib/projectLogic";
+import {
+  gewerkLockReason,
+  isGewerkPledgeLocked,
+  nextOpenTrade,
+  quickPledgeChips,
+  resolveGewerkSupporters,
+  tradeProgress,
+} from "../lib/projectLogic";
 import { GuestHeader } from "../guest/GuestHeader";
+import { ConnectionBanner } from "../guest/ConnectionBanner";
 import { GuestMenu } from "../guest/GuestMenu";
 import { BrandFooter } from "../components/BrandFooter";
+import { MyTotalBar } from "../components/MyTotalBar";
+import { useBottomBarSpace } from "../guest/useBottomBarSpace";
 import { useNow } from "../guest/useNow";
 import "../guest/guest.css";
+
+function ProjectsBottomStack({ children }: { children: React.ReactNode }) {
+  const ref = useBottomBarSpace<HTMLDivElement>();
+  return (
+    <div ref={ref} className="g-bottom-stack">
+      {children}
+    </div>
+  );
+}
 
 export function ProjectsPage() {
   const { code = "" } = useParams();
@@ -20,12 +39,13 @@ export function ProjectsPage() {
   const [searchParams] = useSearchParams();
   const deepGewerkId = searchParams.get("gewerk");
   const deepHandled = useRef<string | null>(null);
-  const { live, error, clockOffsetMs } = useLive(code);
+  const { live, error, connectionState, refresh, clockOffsetMs } = useLive(code);
   const now = useNow(clockOffsetMs);
   const [openId, setOpenId] = useState<string | null>(null);
   const [mine, setMine] = useState<Record<string, number>>({});
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [celebration, setCelebration] = useState<{
     amount: number;
@@ -38,6 +58,7 @@ export function ProjectsPage() {
   const [named, setNamed] = useState(false);
   const [publicName, setPublicName] = useState("");
   const [showAmount, setShowAmount] = useState(false);
+  const [me, setMe] = useState<GuestMe | null>(null);
   const [guestName, setGuestName] = useState("");
   const [guestEmail, setGuestEmail] = useState<string | null>(null);
   const token = getGuestToken(code);
@@ -46,6 +67,7 @@ export function ProjectsPage() {
     if (!token) return;
     api<GuestMe>(`/api/events/${code}/me`, {}, token)
       .then((res) => {
+        setMe(res);
         const guest = res.guest;
         if (!guest) return;
         setGuestName(guest.name || "");
@@ -93,19 +115,24 @@ export function ProjectsPage() {
   const project = live.projects?.[0];
   const ccy = parseCurrency(live.event.currency);
   const gewerk = project?.gewerke.find((g) => g.id === openId) ?? null;
+  const gewerkLock = gewerk ? gewerkLockReason(gewerk) : null;
+  const gewerkLocked = gewerkLock !== null;
+  const gewerkSupporters = gewerk ? resolveGewerkSupporters(gewerk, t("project.supporterAnonymous")) : [];
   const next = project ? nextOpenTrade(project.gewerke) : null;
-  const chips = gewerk ? quickPledgeChips(gewerk.remaining, ccy) : [];
+  const chips = gewerk && !gewerkLocked ? quickPledgeChips(gewerk.remaining, ccy) : [];
   const parsedAmount = Number(String(amount).replace(/,/g, ""));
   const hasValidAmount = amount.trim().length > 0 && Number.isFinite(parsedAmount) && parsedAmount > 0;
   const isCompleteSelected = Boolean(gewerk && hasValidAmount && Math.abs(parsedAmount - gewerk.remaining) < 0.005);
 
   async function pledge(mode: "full" | "partial", raw?: number) {
-    if (!gewerk) return;
+    if (!gewerk || isGewerkPledgeLocked(gewerk)) return;
+    const idempotencyKey = createIdempotencyKey();
     setBusy(true);
+    setRetrying(false);
     setFormError(null);
     setNote(null);
     try {
-      const res = await api<{ pledge: { amount: number; gewerkId?: string }; live?: LivePayload }>(
+      const res = await apiIdempotent<{ pledge: { amount: number; gewerkId?: string }; live?: LivePayload; idempotentReplay?: boolean }>(
         `/api/events/${code}/gewerke/${gewerk.id}/pledges`,
         {
           method: "POST",
@@ -117,9 +144,17 @@ export function ProjectsPage() {
             showAmount: named && showAmount,
           }),
         },
-        token,
+        {
+          guestToken: token,
+          idempotencyKey,
+          maxRetries: 2,
+          onRetry: () => setRetrying(true),
+        },
       );
       setMine((prev) => ({ ...prev, [gewerk.id]: (prev[gewerk.id] ?? 0) + res.pledge.amount }));
+      api<GuestMe>(`/api/events/${code}/me`, {}, token)
+        .then((freshMe) => setMe(freshMe))
+        .catch(() => undefined);
       const updatedProject = res.live?.projects?.[0];
       const fallbackProgress = project
         ? tradeProgress(project.target, project.raised + res.pledge.amount)
@@ -139,13 +174,14 @@ export function ProjectsPage() {
       setFormError((err as Error).message);
     } finally {
       setBusy(false);
+      setRetrying(false);
     }
   }
 
   function onPartial(e: FormEvent) {
     e.preventDefault();
     const n = Number(String(amount).replace(/,/g, ""));
-    if (!gewerk) return;
+    if (!gewerk || isGewerkPledgeLocked(gewerk)) return;
     if (!(n > 0) || n > gewerk.remaining + 0.001) {
       setFormError(t("project.tooMuch", { amount: formatAmount(gewerk.remaining, ccy) }));
       return;
@@ -158,9 +194,10 @@ export function ProjectsPage() {
   }
 
   const hasMyPledges = Object.values(mine).some((v) => v > 0);
+  const showTotalBar = Boolean(token && me?.guest && !gewerk);
 
   return (
-    <section className={`g-page g-board${next && !gewerk ? " has-dock" : ""}`}>
+    <section className={`g-page g-board${next && !gewerk ? " has-dock" : ""}${showTotalBar ? " has-total-bar" : ""}`}>
       <GuestHeader
         title={live.event.title}
         status={live.event.status}
@@ -181,6 +218,7 @@ export function ProjectsPage() {
           ) : null
         }
       />
+      <ConnectionBanner state={connectionState} onRetry={() => void refresh()} />
       <div className="g-content">
         <nav className="g-offer-grid" aria-label={t("offers.label")}>
           <Link className="g-offer-card" to={`/e/${code}/bid`}>
@@ -196,6 +234,9 @@ export function ProjectsPage() {
             <span className="g-offer-sub">{t("offers.schoolSub")}</span>
           </div>
         </nav>
+        {live.event.status !== "closed" && (
+          <p className="g-checkout-note">{t("checkout.earlyNote")}</p>
+        )}
         {celebration && (
           <div className="g-celebrate-banner" role="status" aria-live="polite">
             <div className="g-celebrate-head">
@@ -268,7 +309,14 @@ export function ProjectsPage() {
         <div className="g-sheet-back" role="presentation" onClick={() => setOpenId(null)}>
           <form className="g-sheet" onClick={(e) => e.stopPropagation()} onSubmit={onPartial}>
             <div className="g-sheet-bar">
-              <h2>{seedText(gewerk.copyKey, "title", gewerk.title)}</h2>
+              <div className="g-sheet-title-wrap">
+                <h2>{seedText(gewerk.copyKey, "title", gewerk.title)}</h2>
+                {gewerkLock === "host_locked" ? (
+                  <span className="g-locked-badge" role="status">🔒 {t("project.lockedBadge")}</span>
+                ) : gewerkLock === "funded" ? (
+                  <span className="g-funded-badge" role="status">✓ {t("project.fullyFunded")}</span>
+                ) : null}
+              </div>
               <button type="button" className="g-sheet-x" aria-label={t("install.dismiss")} onClick={() => setOpenId(null)}>×</button>
             </div>
             <PhotoFrame src={gewerk.photoUrl} alt={seedText(gewerk.copyKey, "title", gewerk.title)} pending={t("project.tradePhotoPending")} />
@@ -277,35 +325,64 @@ export function ProjectsPage() {
             <p className="g-visit">{t("project.visitShort")}</p>
             <p className="g-price-label">{t("project.target")}</p>
             <p className="g-project-figure">{formatAmount(gewerk.target, ccy)}</p>
-            <div className="g-progress" aria-hidden="true"><span style={{ width: `${gewerk.percent}%` }} /></div>
-            <p>
-              {formatAmount(gewerk.raised, ccy)} {t("project.of", { amount: formatAmount(gewerk.target, ccy) })}
-              {" · "}
-              {plural("project.oneDonor", "project.donors", gewerk.donorCount)}
+            <div className={`g-progress${gewerkLocked ? " is-funded" : ""}`} aria-hidden="true">
+              <span style={{ width: `${gewerk.percent}%` }} />
+            </div>
+            <p className="g-gewerk-sheet-stats">
+              <span>
+                {formatAmount(gewerk.raised, ccy)} {t("project.of", { amount: formatAmount(gewerk.target, ccy) })}
+                {" · "}
+                {plural("project.oneDonor", "project.donors", gewerk.donorCount)}
+              </span>
+              {!gewerkLocked && (
+                <strong className="g-gewerk-remaining">
+                  {t("project.remaining", { amount: formatAmount(gewerk.remaining, ccy) })}
+                </strong>
+              )}
             </p>
             {mine[gewerk.id] ? <p className="g-yours-pledge">{t("project.yours", { amount: formatAmount(mine[gewerk.id], ccy) })}</p> : null}
-            {(gewerk.donors.length > 0 || (gewerk.anonymousGifts ?? 0) > 0) && (
-              <div className="g-supported">
-                <p className="g-kicker">{t("donate.supported")}</p>
-                {gewerk.donors.length > 0 && (
-                  <ul>
-                    {gewerk.donors.map((d, i) => (
-                      <li key={`${d.name}-${i}`}>
-                        <span>{d.name}</span>
-                        {d.amount != null && <strong>{formatAmount(d.amount, ccy)}</strong>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {(gewerk.anonymousGifts ?? 0) > 0 && (
-                  <p className="g-muted">{plural("donate.anonGift", "donate.anonGifts", gewerk.anonymousGifts ?? 0)}</p>
-                )}
-              </div>
-            )}
-            {!token ? (
+            <div className="g-supported">
+              <p className="g-kicker">{t("project.supportersTitle")}</p>
+              {gewerkSupporters.length > 0 ? (
+                <ul className="g-supporters-list">
+                  {gewerkSupporters.map((s) => (
+                    <li key={s.id} className={s.anonymous ? "is-anon" : ""}>
+                      <span className="g-supporter-name">{s.label}</span>
+                      {s.amount != null && <strong className="g-supporter-amount">{formatAmount(s.amount, ccy)}</strong>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="g-muted g-small">{t("project.supportersEmpty")}</p>
+              )}
+            </div>
+            {gewerkLock === "host_locked" ? (
+              <>
+                <div className="g-funded g-host-lock-box" role="status">
+                  <span className="g-locked-badge">🔒 {t("project.lockedBadge")}</span>
+                  <span>{t("project.lockedByHost")}</span>
+                </div>
+                <div className="g-sheet-actions">
+                  <button type="button" className="g-primary g-pledge-disabled" disabled aria-disabled="true">
+                    {t("project.pledgesLockedByHost")}
+                  </button>
+                </div>
+              </>
+            ) : gewerkLocked ? (
+              <>
+                <div className="g-funded g-funded-lock" role="status">
+                  <span className="g-funded-badge">✓ {t("project.fullyFunded")}</span>
+                  <span>{t("project.fundedAlready")}</span>
+                </div>
+                <p className="g-checkout-note g-small">{t("checkout.earlyNote")}</p>
+                <div className="g-sheet-actions">
+                  <button type="button" className="g-primary g-pledge-disabled" disabled aria-disabled="true">
+                    {t("project.pledgesClosed")}
+                  </button>
+                </div>
+              </>
+            ) : !token ? (
               <p><Link className="g-primary" to={joinPathWithDeepLink(code, { gewerk: gewerk.id })}>{t("project.joinToGive")}</Link></p>
-            ) : gewerk.funded ? (
-              <p className="g-funded">{t("project.fundedAlready")}</p>
             ) : (
               <>
                 {chips.length > 0 && (
@@ -348,14 +425,15 @@ export function ProjectsPage() {
                   onPublicName={setPublicName}
                   onShowAmount={setShowAmount}
                 />
+                <p className="g-checkout-note g-small">{t("checkout.earlyNote")}</p>
                 <div className="g-sheet-actions">
                   {hasValidAmount && !isCompleteSelected ? (
                     <button type="submit" className="g-primary" disabled={busy}>
-                      {t("project.partialSave", { amount: formatAmount(parsedAmount, ccy) })}
+                      {retrying ? t("app.retrying") : busy ? t("project.sending") : t("project.partialSave", { amount: formatAmount(parsedAmount, ccy) })}
                     </button>
                   ) : (
                     <button type="button" className="g-primary" disabled={busy} onClick={() => void pledge("full")}>
-                      {t("project.takeoverCta", { amount: formatAmount(gewerk.remaining, ccy) })}
+                      {retrying ? t("app.retrying") : busy ? t("project.sending") : t("project.takeoverCta", { amount: formatAmount(gewerk.remaining, ccy) })}
                     </button>
                   )}
                   {hasValidAmount && !isCompleteSelected && (
@@ -364,6 +442,7 @@ export function ProjectsPage() {
                     </button>
                   )}
                 </div>
+                {retrying && <p className="g-retrying-status" role="status" aria-live="polite">{t("app.retrying")}</p>}
               </>
             )}
             {formError && <p className="g-error" role="alert">{formError}</p>}
@@ -371,21 +450,36 @@ export function ProjectsPage() {
           </form>
         </div>
       )}
-      {next && !gewerk && (
-        <div className="g-pledge-dock">
-          <button
-            type="button"
-            className="g-primary"
-            onClick={() => {
-              setOpenId(next.id);
-              setFormError(null);
-              setNote(null);
-              setAmount("");
-            }}
-          >
-            {t("project.giveNext", { title: seedText(next.copyKey, "title", next.title) })}
-          </button>
-        </div>
+      {(showTotalBar || (next && !gewerk)) && (
+        <ProjectsBottomStack>
+          {showTotalBar && me && (
+            <MyTotalBar
+              stacked
+              live={live}
+              me={me}
+              ccy={ccy}
+              eventStatus={live.event.status}
+              invoiceHref={`/e/${code}/invoice`}
+              overrideProjectPledges={mine}
+            />
+          )}
+          {next && !gewerk && (
+            <div className="g-pledge-dock is-stacked">
+              <button
+                type="button"
+                className="g-primary"
+                onClick={() => {
+                  setOpenId(next.id);
+                  setFormError(null);
+                  setNote(null);
+                  setAmount("");
+                }}
+              >
+                {t("project.giveNext", { title: seedText(next.copyKey, "title", next.title) })}
+              </button>
+            </div>
+          )}
+        </ProjectsBottomStack>
       )}
     </section>
   );
@@ -447,13 +541,21 @@ function ProjectView({
         {formatAmount(project.raised, ccy)} {t("project.of", { amount: formatAmount(project.target, ccy) })}
       </p>
       <ul className="g-gewerke">
-        {project.gewerke.map((g) => (
-          <li key={g.id}>
-            <button type="button" className={openId === g.id ? "is-open" : ""} onClick={() => onOpen(g.id)}>
-              <GewerkLine gewerk={g} ccy={ccy} mine={mine[g.id]} />
-            </button>
-          </li>
-        ))}
+        {project.gewerke.map((g) => {
+          const reason = gewerkLockReason(g);
+          const classes = [
+            openId === g.id ? "is-open" : "",
+            reason === "funded" ? "is-funded" : "",
+            reason === "host_locked" ? "is-host-locked" : "",
+          ].filter(Boolean).join(" ");
+          return (
+            <li key={g.id}>
+              <button type="button" className={classes} onClick={() => onOpen(g.id)}>
+                <GewerkLine gewerk={g} ccy={ccy} mine={mine[g.id]} />
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </>
   );
@@ -508,18 +610,54 @@ function PhotoFrame({ src, alt, pending }: { src: string | null; alt: string; pe
 }
 
 function GewerkLine({ gewerk, ccy, mine }: { gewerk: Gewerk; ccy: ReturnType<typeof parseCurrency>; mine?: number }) {
+  const lockReason = gewerkLockReason(gewerk);
+  const locked = lockReason !== null;
+  const supporters = resolveGewerkSupporters(gewerk, t("project.supporterAnonymous"));
+  const preview = supporters.slice(0, 3);
+  const extraCount = Math.max(0, supporters.length - preview.length);
   return (
     <>
-      <span className="g-gewerk-name">
-        {seedText(gewerk.copyKey, "title", gewerk.title)}
-        {gewerk.placeholder && <em>{t("project.placeholder")}</em>}
+      <span className="g-gewerk-head">
+        <span className="g-gewerk-name">
+          {seedText(gewerk.copyKey, "title", gewerk.title)}
+          {gewerk.placeholder && <em>{t("project.placeholder")}</em>}
+        </span>
+        {lockReason === "host_locked" ? (
+          <span className="g-locked-badge">🔒 {t("project.lockedBadge")}</span>
+        ) : lockReason === "funded" ? (
+          <span className="g-funded-badge">✓ {t("project.fullyFunded")}</span>
+        ) : null}
       </span>
-      <span className="g-progress" aria-hidden="true"><span style={{ width: `${gewerk.percent}%` }} /></span>
+      <span className={`g-progress${lockReason === "funded" ? " is-funded" : ""}`} aria-hidden="true">
+        <span style={{ width: `${gewerk.percent}%` }} />
+      </span>
       <span className="g-gewerk-meta">
         {formatAmount(gewerk.raised, ccy)} / {formatAmount(gewerk.target, ccy)}
-        {gewerk.funded ? ` · ${t("project.funded")}` : ` · ${t("project.remaining", { amount: formatAmount(gewerk.remaining, ccy) })}`}
+        {lockReason === "host_locked"
+          ? ` · ${t("project.lockedBadge")}`
+          : locked
+            ? ` · 100%`
+            : ` · ${t("project.remaining", { amount: formatAmount(gewerk.remaining, ccy) })}`}
         {mine ? ` · ${t("project.yours", { amount: formatAmount(mine, ccy) })}` : ""}
       </span>
+      {preview.length > 0 && (
+        <span className="g-gewerk-supporters" aria-label={t("project.supportersTitle")}>
+          <span className="g-gewerk-supporters-label">{t("project.supportersTitle")}:</span>
+          <span className="g-gewerk-supporters-chips">
+            {preview.map((s) => (
+              <span key={s.id} className={`g-supporter-pill${s.anonymous ? " is-anon" : ""}`}>
+                <span>{s.label}</span>
+                {s.amount != null && <strong>{formatAmount(s.amount, ccy)}</strong>}
+              </span>
+            ))}
+            {extraCount > 0 && (
+              <span className="g-supporter-more">
+                {t("project.supportersMore", { n: extraCount })}
+              </span>
+            )}
+          </span>
+        </span>
+      )}
     </>
   );
 }

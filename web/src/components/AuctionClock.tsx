@@ -30,6 +30,8 @@ export function AuctionClock(props: {
   reduceMotion: boolean;
   /** Host setting. Defaults to English so a Thai phone does not restyle the room. */
   screenLang?: ScreenLang;
+  /** True briefly after an anti-sniping +2 min extension. */
+  extendedNotice?: boolean;
 }) {
   const tz = props.timezone || DEFAULT_EVENT_TZ;
   const mode = props.screenLang ?? "en";
@@ -65,6 +67,11 @@ export function AuctionClock(props: {
         </p>
       )}
       {!closed && <p className="auction-clock-digits">{clock.digits}</p>}
+      {!closed && props.extendedNotice && (
+        <p className="auction-clock-extended" role="status" aria-live="polite">
+          <span aria-hidden="true">⏱</span> <Line mode={mode} k="screen.extended" />
+        </p>
+      )}
       {donations && (
         <p className="auction-clock-note">
           {donations.kind === "closed" ? (

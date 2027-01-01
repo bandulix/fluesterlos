@@ -5,7 +5,7 @@ import multipart from "@fastify/multipart";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { pool } from "./db.js";
-import { auctionStatus, money, parseCurrency } from "./auction.js";
+import { BUY_NOW_DISABLED_ERROR, auctionStatus, money, parseCurrency, publicBidderName } from "./auction.js";
 import { publish } from "./sse.js";
 import { registerRestRoutes } from "./rest.js";
 import { registerInvoiceRoutes } from "./invoiceRoutes.js";
@@ -104,6 +104,10 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
         COALESCE((SELECT MAX(b.amount) FROM bids b WHERE b.item_id = i.id), i.starting_bid) AS high_bid,
         (SELECT g.name FROM bids b JOIN guests g ON g.id = b.guest_id
           WHERE b.item_id = i.id ORDER BY b.amount DESC, b.created_at ASC LIMIT 1) AS high_bidder,
+        (SELECT g.display_name FROM bids b JOIN guests g ON g.id = b.guest_id
+          WHERE b.item_id = i.id ORDER BY b.amount DESC, b.created_at ASC LIMIT 1) AS high_bidder_display_name,
+        (SELECT g.guest_no FROM bids b JOIN guests g ON g.id = b.guest_id
+          WHERE b.item_id = i.id ORDER BY b.amount DESC, b.created_at ASC LIMIT 1) AS high_bidder_guest_no,
         (SELECT b.guest_id FROM bids b
           WHERE b.item_id = i.id ORDER BY b.amount DESC, b.created_at ASC LIMIT 1) AS high_bidder_id,
         (SELECT COUNT(*)::int FROM bids b WHERE b.item_id = i.id) AS bid_count,
@@ -112,8 +116,40 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
        WHERE i.event_id = $1 ORDER BY i.sort_order, i.created_at`,
       [eventId],
     );
+    const bidHistoryRes = await pool.query(
+      `SELECT id, item_id, amount, created_at, guest_name, guest_display_name, guest_no
+       FROM (
+         SELECT b.id, b.item_id, b.amount, b.created_at,
+                g.name AS guest_name, g.display_name AS guest_display_name, g.guest_no,
+                ROW_NUMBER() OVER (PARTITION BY b.item_id ORDER BY b.amount DESC, b.created_at DESC) AS rn
+         FROM bids b
+         JOIN items i ON i.id = b.item_id
+         JOIN guests g ON g.id = b.guest_id
+         WHERE i.event_id = $1
+       ) ranked
+       WHERE rn <= 15
+       ORDER BY amount DESC, created_at DESC`,
+      [eventId],
+    );
+    const historyByItem = new Map<string, Array<{ id: string; amount: number; bidderName: string; createdAt: string }>>();
+    for (const r of bidHistoryRes.rows) {
+      const itemId = r.item_id as string;
+      const list = historyByItem.get(itemId) ?? [];
+      list.push({
+        id: r.id as string,
+        amount: money(r.amount),
+        bidderName: publicBidderName({
+          name: r.guest_name as string | null,
+          displayName: r.guest_display_name as string | null,
+          guestNo: r.guest_no as number | null,
+        }),
+        createdAt: new Date(r.created_at).toISOString(),
+      });
+      historyByItem.set(itemId, list);
+    }
     const recentRes = await pool.query(
-      `SELECT b.amount, b.created_at, b.item_id, i.title AS item_title, g.name AS guest_name
+      `SELECT b.id, b.amount, b.created_at, b.item_id, i.title AS item_title,
+              g.name AS guest_name, g.display_name AS guest_display_name, g.guest_no
        FROM bids b
        JOIN items i ON i.id = b.item_id
        JOIN guests g ON g.id = b.guest_id
@@ -132,15 +168,22 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
       photoUrl: publicItemPhotoUrl(code, row.id, row.photo_url),
       startingBid: money(row.starting_bid),
       minIncrement: money(row.min_increment),
-      buyNow: row.buy_now == null ? null : money(row.buy_now),
+      buyNow: null,
       retailValue: row.retail_value == null ? null : money(row.retail_value),
-      soldViaBuyNow: row.buy_now != null && row.bid_count > 0 && money(row.high_bid) >= money(row.buy_now),
+      soldViaBuyNow: false,
       sortOrder: row.sort_order,
       highBid: money(row.high_bid),
-      highBidder: row.high_bidder,
+      highBidder: row.high_bidder_id
+        ? publicBidderName({
+            name: row.high_bidder as string | null,
+            displayName: row.high_bidder_display_name as string | null,
+            guestNo: row.high_bidder_guest_no as number | null,
+          })
+        : null,
       // Opaque per-event key of the current leader; a guest compares it with their own (GET /me).
       leaderKey: row.high_bidder_id ? leaderKey(eventId, row.high_bidder_id) : null,
       bidCount: row.bid_count,
+      bidHistory: historyByItem.get(row.id) ?? [],
       closed: Boolean(row.closed_at),
       hasVoucher: Boolean(row.voucher_pdf_path),
       kind: (row.kind === "physical" ? "physical" : "voucher") as "voucher" | "physical",
@@ -207,11 +250,16 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
         itemsWithBids: items.filter((it) => it.bidCount > 0).length,
       },
       recentBids: recentRes.rows.map((r) => ({
+        id: r.id as string,
         amount: money(r.amount),
         createdAt: new Date(r.created_at).toISOString(),
         itemId: r.item_id as string,
         itemTitle: r.item_title,
-        guestName: r.guest_name,
+        guestName: publicBidderName({
+          name: r.guest_name as string | null,
+          displayName: r.guest_display_name as string | null,
+          guestNo: r.guest_no as number | null,
+        }),
       })),
       serverNow: new Date().toISOString(),
     };
@@ -469,8 +517,8 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
       return reply.code(400).send({ error: parsed.error.flatten() });
     }
     const body = parsed.data;
-    if (body.items.some((it) => it.buyNow != null && !(it.buyNow > it.startingBid))) {
-      return reply.code(400).send({ error: "buyNow must be greater than startingBid" });
+    if (body.items.some((it) => it.buyNow != null)) {
+      return reply.code(400).send({ error: BUY_NOW_DISABLED_ERROR });
     }
     const startsAt = parseInstant(body.startsAt);
     const endsAt = parseInstant(body.endsAt);
@@ -506,7 +554,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
             it.photoUrl ?? null,
             it.startingBid,
             it.minIncrement,
-            it.buyNow ?? null,
+            null,
             i,
             it.kind,
             sponsorId,

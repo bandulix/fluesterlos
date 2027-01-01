@@ -51,11 +51,13 @@ export function GuestHeader(props: {
   now: number;
   timezone?: string;
   closedEarly?: boolean;
+  /** True briefly after an anti-sniping +2 min extension. */
+  extendedNotice?: boolean;
   right?: ReactNode;
   /** Trailing slot after the countdown (the "⋯" menu). */
   menu?: ReactNode;
 }) {
-  const { title, status, startsAt, endsAt, now, timezone, closedEarly, right, menu } = props;
+  const { title, status, startsAt, endsAt, now, timezone, closedEarly, extendedNotice, right, menu } = props;
   const target = status === "scheduled" ? Date.parse(startsAt) : Date.parse(endsAt);
   const remaining = target - now;
   const urgent = status === "open" && remaining > 0 && remaining <= 60_000;
@@ -95,7 +97,7 @@ export function GuestHeader(props: {
       <div className="g-header-tools">
         <LangSwitch />
         {menu}
-        <div className={`g-timer g-timer-${status}${finalFive ? " is-final" : ""}${urgent ? " is-urgent" : ""}`} aria-live="off">
+        <div className={`g-timer g-timer-${status}${finalFive ? " is-final" : ""}${urgent ? " is-urgent" : ""}${extendedNotice ? " is-extended" : ""}`} aria-live="off">
           {status === "closed" ? (
             <span>{closedEarly ? t("bid.closedEarly") : t("bid.ended")}</span>
           ) : (
@@ -107,6 +109,11 @@ export function GuestHeader(props: {
           )}
         </div>
       </div>
+      {extendedNotice && status === "open" && (
+        <div className="g-extended-banner" role="status" aria-live="polite">
+          <span aria-hidden="true">⏱</span> {t("bid.extended")}
+        </div>
+      )}
     </header>
   );
 }

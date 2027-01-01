@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { pool } from "./db.js";
-import { auctionStatus, money, type AuctionStatus } from "./auction.js";
+import { BUY_NOW_DISABLED_ERROR, auctionStatus, money, type AuctionStatus } from "./auction.js";
 import { publish } from "./sse.js";
 import { contentTypeFor, readDataFile, saveUpload } from "./storage.js";
 import { isImageFile, upsertSponsor } from "./sponsors.js";
@@ -244,6 +244,9 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
     const startingBid = num("startingBid");
     const minIncrement = num("minIncrement");
     const buyNow = num("buyNow");
+    if (buyNow != null) {
+      return reply.code(400).send({ error: BUY_NOW_DISABLED_ERROR });
+    }
     const retailValue = num("retailValue");
     if (retailValue != null && retailValue < 0) return reply.code(400).send({ error: "retailValue must be a positive number" });
     const notes = str("notes")?.slice(0, 2000);
@@ -257,19 +260,16 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
     const cur = {
       startingBid: money(item.starting_bid),
       minIncrement: money(item.min_increment),
-      buyNow: item.buy_now == null ? null : money(item.buy_now),
       kind: item.kind as string,
     };
     const next = {
       startingBid: startingBid ?? cur.startingBid,
       minIncrement: minIncrement ?? cur.minIncrement,
-      buyNow: buyNow === undefined ? cur.buyNow : buyNow,
       kind: kind ?? cur.kind,
     };
     const pricingChanged =
       next.startingBid !== cur.startingBid ||
       next.minIncrement !== cur.minIncrement ||
-      next.buyNow !== cur.buyNow ||
       next.kind !== cur.kind;
     const closed = auctionStatus(ctx.event.starts_at, ctx.event.ends_at) === "closed";
     if (pricingChanged && closed) {
@@ -277,9 +277,6 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
     }
     if (pricingChanged && item.bid_count > 0) {
       return reply.code(409).send({ error: "This item has bids: prices and type can't change any more" });
-    }
-    if (next.buyNow != null && !(next.buyNow >= next.startingBid)) {
-      return reply.code(400).send({ error: "buyNow must be at least startingBid" });
     }
 
     const photo = files.find((f) => f.fieldname === "photo");
@@ -313,7 +310,7 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
         description ?? null,
         next.startingBid,
         next.minIncrement,
-        next.buyNow,
+        null,
         next.kind,
         sponsorId !== undefined,
         sponsorId ?? null,
@@ -376,4 +373,70 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
       .header("Content-Disposition", "inline")
       .send(buf);
   });
+
+  /**
+   * Admin emergency control (Admin-Notaus): cancel/void a typo bid inside a transaction
+   * (`FOR UPDATE` on `items`), publish SSE update so the previous highest bid immediately
+   * becomes top bid again.
+   */
+  async function cancelTypoBidHandler(req: FastifyRequest, reply: FastifyReply) {
+    const ctx = await hostAndEvent(req, reply);
+    if (!ctx) return;
+    const bidId = (req.params as { bidId: string }).bidId;
+    if (!isUuid(bidId)) return reply.code(404).send({ error: "Bid not found" });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const bidRes = await client.query(
+        `SELECT b.id, b.item_id, b.guest_id, b.amount, b.created_at
+         FROM bids b
+         JOIN items i ON i.id = b.item_id
+         WHERE b.id = $1 AND i.event_id = $2`,
+        [bidId, ctx.event.id],
+      );
+      const bid = bidRes.rows[0];
+      if (!bid) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "Bid not found" });
+      }
+      const itemRes = await client.query(
+        "SELECT id, starting_bid FROM items WHERE id = $1 AND event_id = $2 FOR UPDATE",
+        [bid.item_id, ctx.event.id],
+      );
+      const item = itemRes.rows[0];
+      if (!item) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "Item not found" });
+      }
+      await client.query("DELETE FROM bids WHERE id = $1", [bid.id]);
+      const topRes = await client.query(
+        "SELECT id, amount, guest_id FROM bids WHERE item_id = $1 ORDER BY amount DESC, created_at ASC LIMIT 1",
+        [bid.item_id],
+      );
+      const top = topRes.rows[0];
+      await client.query("COMMIT");
+      const live = await publishAndReturn(ctx.event);
+      publish(ctx.event.code, "bid-undone", {
+        itemId: bid.item_id as string,
+        bidId: bid.id as string,
+        cancelledByHost: true,
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        ok: true,
+        cancelledBidId: bid.id as string,
+        itemId: bid.item_id as string,
+        restoredHighBid: top ? money(top.amount) : money(item.starting_bid),
+        live,
+      };
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  app.delete("/api/host/events/:code/bids/:bidId", cancelTypoBidHandler);
+  app.post("/api/host/events/:code/bids/:bidId/void", cancelTypoBidHandler);
 }

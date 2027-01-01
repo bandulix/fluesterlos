@@ -3,6 +3,12 @@ export const API_BASE = (envApi && envApi.length > 0) ? envApi.replace(/\/$/, ""
 
 export type Sponsor = { id: string; name: string; logoUrl: string | null };
 export type ItemKind = "voucher" | "physical";
+export type BidHistoryEntry = {
+  id: string;
+  amount: number;
+  bidderName: string;
+  createdAt: string;
+};
 
 export type LivePayload = {
   event: {
@@ -47,6 +53,8 @@ export type LivePayload = {
     /** Opaque key of the current leader; compare with GET /me leaderKey. */
     leaderKey?: string | null;
     bidCount: number;
+    /** Recent bids on this item (public display name / pseudonym only — never email or phone). */
+    bidHistory?: BidHistoryEntry[];
     /** Host closed this lot while the auction is still open. */
     closed?: boolean;
     hasVoucher?: boolean;
@@ -74,6 +82,7 @@ export type LivePayload = {
     itemsWithBids?: number;
   };
   recentBids: Array<{
+    id?: string;
     itemId?: string;
     amount: number;
     createdAt: string;
@@ -160,6 +169,13 @@ export function clearGuestToken(code: string) {
 }
 
 export type GewerkDonor = { name: string; amount: number | null };
+export type GewerkSupporter = {
+  id: string;
+  name: string;
+  amount: number | null;
+  anonymous: boolean;
+  createdAt: string;
+};
 export type Gewerk = {
   id: string;
   title: string;
@@ -168,6 +184,7 @@ export type Gewerk = {
   photoUrl: string | null;
   sortOrder: number;
   placeholder: boolean;
+  locked?: boolean;
   target: number;
   raised: number;
   remaining: number;
@@ -176,6 +193,7 @@ export type Gewerk = {
   donorCount: number;
   donors: GewerkDonor[];
   anonymousGifts?: number;
+  supporters?: GewerkSupporter[];
 };
 export type Project = {
   id: string;
@@ -326,7 +344,11 @@ export async function api<T>(path: string, init: RequestInit = {}, guestToken?: 
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });
   const ct = res.headers.get("content-type") || "";
   if (!ct.includes("application/json")) {
-    if (!res.ok) throw new Error(res.statusText || "Request failed");
+    if (!res.ok) {
+      const err = new Error(res.statusText || "Request failed");
+      (err as Error & { status?: number }).status = res.status;
+      throw err;
+    }
     return undefined as T;
   }
   const data = await res.json().catch(() => ({}));
@@ -341,6 +363,62 @@ export async function api<T>(path: string, init: RequestInit = {}, guestToken?: 
     throw err;
   }
   return data as T;
+}
+
+/** Generates a per-action idempotency key for weak-WiFi safe retries. */
+export function createIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `idk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** True for network failures (no HTTP status) or 5xx transient server errors. Never retries 4xx. */
+export function isTransientError(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status;
+  if (typeof status === "number") return status >= 500 && status < 600;
+  return true;
+}
+
+export type IdempotentOptions = {
+  guestToken?: string | null;
+  idempotencyKey?: string;
+  maxRetries?: number;
+  retryDelaysMs?: number[];
+  onRetry?: (attempt: number, maxRetries: number, key: string) => void;
+};
+
+/**
+ * Sends a mutating request with a stable `Idempotency-Key` header.
+ * On network or 5xx transient failures, retries up to `maxRetries` (default 2)
+ * with short backoff while reusing the EXACT SAME idempotency key.
+ */
+export async function apiIdempotent<T>(
+  path: string,
+  init: RequestInit = {},
+  opts: IdempotentOptions = {},
+): Promise<T> {
+  const key = opts.idempotencyKey?.trim() || createIdempotencyKey();
+  const maxRetries = Math.max(0, opts.maxRetries ?? 2);
+  const delays = opts.retryDelaysMs ?? [450, 1100];
+  let attempt = 0;
+  for (;;) {
+    const headers = new Headers(init.headers || {});
+    headers.set("Idempotency-Key", key);
+    try {
+      return await api<T>(path, { ...init, headers }, opts.guestToken);
+    } catch (err) {
+      if (attempt >= maxRetries || !isTransientError(err)) {
+        throw err;
+      }
+      attempt += 1;
+      opts.onRetry?.(attempt, maxRetries, key);
+      const waitMs = delays[Math.min(attempt - 1, delays.length - 1)] ?? 500;
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
+  }
 }
 
 export async function apiBlob(path: string): Promise<Blob> {

@@ -112,11 +112,15 @@ export function registerProjectRoutes(
         namedPublicly: z.boolean().optional(),
         publicName: z.string().max(80).optional(),
         showAmount: z.boolean().optional(),
+        idempotencyKey: z.string().max(128).optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: "Check the amount and try again" });
+    const rawHeader = req.headers["idempotency-key"];
+    const headerKey = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+    const idempotencyKey = ((typeof headerKey === "string" && headerKey.trim()) ? headerKey : parsed.data.idempotencyKey ?? "").trim().slice(0, 128) || null;
     try {
-      const pledge = await placeGewerkPledge({
+      const { idempotentReplay, ...pledge } = await placeGewerkPledge({
         eventId: event.id,
         gewerkId,
         guestId: guest.id,
@@ -126,7 +130,12 @@ export function registerProjectRoutes(
         namedPublicly: parsed.data.namedPublicly,
         publicName: parsed.data.publicName,
         showAmount: parsed.data.showAmount,
+        idempotencyKey,
       });
+      if (idempotentReplay) {
+        const payload = await buildLivePayload(event.id, event.code);
+        return { ok: true, idempotentReplay: true, pledge, live: payload };
+      }
       const payload = await live(event);
       const projects = (
         payload as {
@@ -251,6 +260,7 @@ export function registerProjectRoutes(
 
   const gewerkBody = projectBody.extend({
     targetAmount: z.number().positive(),
+    locked: z.boolean().optional(),
   });
 
   app.post("/api/host/events/:code/projects/:projectId/gewerke", async (req, reply) => {

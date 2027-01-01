@@ -262,8 +262,8 @@ describe("item import: API", () => {
     expect(commit.statusCode).toBe(200);
     expect(commit.json().created).toBe(48);
     const items = commit.json().live.items as Array<{ title: string; buyNow: number | null; startingBid: number; sponsor: { id: string } | null }>;
-    const fixed = items.filter((i) => i.buyNow != null && i.buyNow === i.startingBid);
-    expect(fixed).toHaveLength(2);
+    // Classic Typ A auction items never expose buyNow.
+    expect(items.every((i) => i.buyNow === null)).toBe(true);
     expect(new Set(items.filter((i) => i.sponsor).map((i) => i.sponsor!.id)).size).toBe(27);
   });
 
@@ -375,19 +375,19 @@ describe("item import: API", () => {
     expect((await app.inject({ method: "GET", url: "/api/host/import/template.xlsx" })).statusCode).toBe(401);
   });
 
-  it("items: retail value + notes via add/edit; buy-now may equal the starting bid (fixed price)", async () => {
+  it("items: retail value + notes via add/edit; buyNow is rejected for classic auctions", async () => {
     const { code } = await createOpenEvent(app, cookie, []);
-    const mp = multipart({ title: "Candy set", startingBid: "350", minIncrement: "35", buyNow: "350", retailValue: "500", notes: "from Dana" });
+    const mp = multipart({ title: "Candy set", startingBid: "350", minIncrement: "35", retailValue: "500", notes: "from Dana" });
     const add = await app.inject({ method: "POST", url: `/api/host/events/${code}/items`, headers: { cookie, "content-type": mp.contentType }, payload: mp.payload });
     expect(add.statusCode).toBe(200);
     const live = (await app.inject({ method: "GET", url: `/api/events/${code}` })).json();
-    expect(live.items[0]).toMatchObject({ buyNow: 350, startingBid: 350, retailValue: 500 });
+    expect(live.items[0]).toMatchObject({ buyNow: null, startingBid: 350, retailValue: 500 });
     expect(JSON.stringify(live)).not.toMatch(/from Dana/);
     const id = live.items[0].id;
     const patch = await app.inject({ method: "PATCH", url: `/api/host/events/${code}/items/${id}`, headers: { cookie }, payload: { retailValue: "", notes: "n2" } });
     expect(patch.statusCode).toBe(200);
     expect((await pool.query("SELECT retail_value, notes FROM items WHERE id = $1", [id])).rows[0]).toEqual({ retail_value: null, notes: "n2" });
-    const low = multipart({ title: "X", startingBid: "350", minIncrement: "35", buyNow: "300" });
-    expect((await app.inject({ method: "POST", url: `/api/host/events/${code}/items`, headers: { cookie, "content-type": low.contentType }, payload: low.payload })).statusCode).toBe(400);
+    const withBuyNow = multipart({ title: "X", startingBid: "350", minIncrement: "35", buyNow: "500" });
+    expect((await app.inject({ method: "POST", url: `/api/host/events/${code}/items`, headers: { cookie, "content-type": withBuyNow.contentType }, payload: withBuyNow.payload })).statusCode).toBe(400);
   });
 });

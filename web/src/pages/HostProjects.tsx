@@ -20,6 +20,7 @@ type GewerkRow = {
   targetAmount: number;
   sortOrder: number;
   placeholder: boolean;
+  locked?: boolean;
   hasPhoto?: boolean;
   photoUrl?: string | null;
   raised: number;
@@ -173,7 +174,8 @@ export function HostProjects({ code, ccy }: { code: string; ccy: Currency }) {
               <li key={g.id} className="auction-row">
                 <span className="auction-meta">
                   <strong>
-                    {g.title} {g.placeholder && <span className="pill">Placeholder</span>}
+                    {g.title} {g.placeholder && <span className="pill">Placeholder</span>}{" "}
+                    {g.locked && <span className="pill pill-locked">🔒 Locked</span>}
                   </strong>
                   <span className="muted">
                     {formatAmount(g.raised, ccy)} of {formatAmount(g.targetAmount, ccy)} · {g.percent}%
@@ -218,6 +220,24 @@ export function HostProjects({ code, ccy }: { code: string; ccy: Currency }) {
                       }}
                     />
                   </label>
+                  <button
+                    type="button"
+                    className={`button ${g.locked ? "primary" : "secondary"}`}
+                    disabled={busy}
+                    onClick={() => {
+                      const nextLocked = !g.locked;
+                      void run(
+                        () =>
+                          api(`/api/host/events/${code}/gewerke/${g.id}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({ locked: nextLocked }),
+                          }),
+                        nextLocked ? `Locked “${g.title}” — pledges paused.` : `Unlocked “${g.title}” — pledges open again.`,
+                      );
+                    }}
+                  >
+                    {g.locked ? "Unlock" : "Lock"}
+                  </button>
                   <button
                     type="button"
                     className="button secondary"

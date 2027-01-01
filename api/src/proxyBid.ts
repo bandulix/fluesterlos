@@ -124,7 +124,7 @@ export function soCloseOffer(opts: {
 export async function applyProxyBids(
   client: PoolClient,
   item: { id: string; starting_bid: number | string; min_increment: number | string; buy_now: number | string | null },
-): Promise<{ leaderGuestId: string | null }> {
+): Promise<{ leaderGuestId: string | null; bidsInserted: number }> {
   const bidsRes = await client.query(
     "SELECT guest_id, amount, created_at FROM bids WHERE item_id = $1",
     [item.id],
@@ -146,7 +146,7 @@ export async function applyProxyBids(
   const inserts = planProxyBids({
     startingBid: money(item.starting_bid),
     increment: money(item.min_increment),
-    buyNow: item.buy_now == null ? null : money(item.buy_now),
+    buyNow: null,
     bids,
     maxes,
   });
@@ -171,5 +171,8 @@ export async function applyProxyBids(
     "SELECT guest_id FROM bids WHERE item_id = $1 ORDER BY amount DESC, created_at ASC LIMIT 1",
     [item.id],
   );
-  return { leaderGuestId: (top.rows[0]?.guest_id as string | undefined) ?? null };
+  return {
+    leaderGuestId: (top.rows[0]?.guest_id as string | undefined) ?? null,
+    bidsInserted: inserts.length,
+  };
 }

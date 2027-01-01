@@ -1,5 +1,6 @@
 import { pool } from "./db.js";
 import { money } from "./auction.js";
+import { pledgeWho } from "./pledges.js";
 import { cleanPublicName } from "./recognition.js";
 
 export type GewerkInput = {
@@ -8,6 +9,7 @@ export type GewerkInput = {
   targetAmount: number;
   sortOrder?: number;
   placeholder?: boolean;
+  locked?: boolean;
   /** Stable key for guest EN/DE/TH copy. Host-typed names leave this empty. */
   copyKey?: string | null;
 };
@@ -43,7 +45,7 @@ export const SCHOOL_PROJECT = {
 };
 
 /**
- * Final sale prices only: a closed lot, a buy-now sale, or any bid once the auction has ended.
+ * Final sale prices only: a closed lot or any bid once the auction has ended.
  * Leading bids on a lot that is still open are not a Zuschlag and do not count.
  */
 export async function awardedAuctionTotal(eventId: string): Promise<{ amount: number; lotCount: number }> {
@@ -59,10 +61,6 @@ export async function awardedAuctionTotal(eventId: string): Promise<{ amount: nu
            i.closed_at IS NOT NULL
            OR e.closed_early_at IS NOT NULL
            OR e.ends_at <= now()
-           OR (
-             i.buy_now IS NOT NULL
-             AND EXISTS (SELECT 1 FROM bids bx WHERE bx.item_id = i.id AND bx.amount >= i.buy_now)
-           )
          )
        GROUP BY i.id
      ) awarded`,
@@ -85,7 +83,8 @@ export function progress(target: number, raised: number) {
   return { target: goal, raised: got, remaining, percent, funded: goal > 0 && remaining <= 0 };
 }
 
-type GiftRow = {
+export type GiftRow = {
+  id: string;
   gewerk_id: string;
   guest_id: string;
   amount: string;
@@ -94,12 +93,35 @@ type GiftRow = {
   public_name: string;
   show_amount: boolean;
   recognition_hidden: boolean;
+  created_at: Date | string;
 };
 
 export type PublicDonor = { name: string; amount: number | null };
 
-function isHidden(gift: GiftRow, recognitionOn: boolean) {
-  return !recognitionOn || gift.anonymous || gift.recognition_hidden || !(gift.public_name || "").trim();
+export type GewerkSupporter = {
+  id: string;
+  name: string;
+  amount: number | null;
+  anonymous: boolean;
+  createdAt: string;
+};
+
+const LOOKS_LIKE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const LOOKS_LIKE_PHONE = /^[+\d][\d\s().-]{6,}$/;
+
+function safePublicLabel(raw: string | null | undefined): string {
+  const clean = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  if (LOOKS_LIKE_EMAIL.test(clean) || clean.includes("@")) return "";
+  if (LOOKS_LIKE_PHONE.test(clean)) return "";
+  return clean;
+}
+
+function isHidden(
+  gift: Pick<GiftRow, "anonymous" | "recognition_hidden" | "public_name">,
+  recognitionOn: boolean,
+) {
+  return !recognitionOn || gift.anonymous || gift.recognition_hidden || !safePublicLabel(gift.public_name);
 }
 
 /** Names the room may print. A private pledge, or a name the host has hidden, becomes an anonymous gift. */
@@ -115,11 +137,38 @@ export function presentGifts(
       continue;
     }
     donors.push({
-      name: gift.public_name.trim(),
+      name: safePublicLabel(gift.public_name),
       amount: gift.show_amount ? money(gift.amount) : null,
     });
   }
   return { donors, anonymousGifts };
+}
+
+/**
+ * Per-Gewerk supporters list (non-void pledges ordered newest first).
+ * Applies pledgeWho / public-name rules so anonymous or host-hidden pledges
+ * never leak real guest names, emails, or phone numbers.
+ */
+export function presentSupporters(gifts: GiftRow[], recognitionOn: boolean): GewerkSupporter[] {
+  return [...gifts]
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .map((gift) => {
+      const safeName = safePublicLabel(gift.public_name);
+      const hidden = isHidden(gift, recognitionOn);
+      const name = pledgeWho({
+        namedPublicly: !hidden,
+        publicName: safeName,
+        hiddenByHost: hidden,
+        anonymous: hidden,
+      });
+      return {
+        id: gift.id,
+        name,
+        amount: !hidden && gift.show_amount ? money(gift.amount) : null,
+        anonymous: hidden,
+        createdAt: new Date(gift.created_at).toISOString(),
+      };
+    });
 }
 
 /** Public building donors, largest gift total first. A hidden amount stays off the list. */
@@ -127,7 +176,7 @@ export function rankGifts(gifts: GiftRow[], recognitionOn: boolean): PublicDonor
   const map = new Map<string, { total: number; hide: boolean }>();
   for (const gift of gifts) {
     if (isHidden(gift, recognitionOn)) continue;
-    const name = gift.public_name.trim();
+    const name = safePublicLabel(gift.public_name);
     const cur = map.get(name) ?? { total: 0, hide: false };
     cur.total = money(cur.total + money(gift.amount));
     if (!gift.show_amount) cur.hide = true;
@@ -150,20 +199,20 @@ export async function listPublicProjects(eventId: string, code: string) {
   const auctionProjectId = (flagged?.id ?? (projects.rows.length === 1 ? projects.rows[0].id : null)) as string | null;
   const ids = projects.rows.map((p) => p.id as string);
   const gewerke = await pool.query(
-    `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, copy_key
+    `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, locked, copy_key
      FROM gewerke WHERE project_id = ANY($1::uuid[]) ORDER BY sort_order, created_at`,
     [ids],
   );
   const recognition = await pool.query("SELECT donor_recognition FROM events WHERE id = $1", [eventId]);
   const recognitionOn = recognition.rows[0]?.donor_recognition !== false;
   const gifts = await pool.query(
-    `SELECT pl.gewerk_id, pl.guest_id, pl.amount, pl.anonymous, pl.public_name, pl.show_amount,
-            g.name AS guest_name, g.recognition_hidden
+    `SELECT pl.id, pl.gewerk_id, pl.guest_id, pl.amount, pl.anonymous, pl.public_name, pl.show_amount,
+            pl.created_at, g.name AS guest_name, g.recognition_hidden
      FROM project_pledges pl
      JOIN guests g ON g.id = pl.guest_id
      JOIN gewerke w ON w.id = pl.gewerk_id
      WHERE w.project_id = ANY($1::uuid[]) AND pl.payment_status <> 'void'
-     ORDER BY pl.created_at`,
+     ORDER BY pl.created_at DESC, pl.id DESC`,
     [ids],
   );
   const byGewerk = new Map<string, GiftRow[]>();
@@ -178,6 +227,7 @@ export async function listPublicProjects(eventId: string, code: string) {
       const raised = mine.reduce((sum, gift) => sum + money(gift.amount), 0);
       const bar = progress(money(g.target_amount), raised);
       const shown = presentGifts(mine, recognitionOn);
+      const supporters = presentSupporters(mine, recognitionOn);
       return {
         id: g.id as string,
         title: g.title as string,
@@ -186,10 +236,12 @@ export async function listPublicProjects(eventId: string, code: string) {
         photoUrl: photoUrl(code, "gewerke", g.id as string, g.photo_url as string | null),
         sortOrder: g.sort_order as number,
         placeholder: Boolean(g.placeholder),
+        locked: Boolean(g.locked),
         ...bar,
         donorCount: new Set(mine.map((gift) => gift.guest_id)).size,
         donors: shown.donors,
         anonymousGifts: shown.anonymousGifts,
+        supporters,
       };
     });
     const pledged = trades.reduce((sum, t) => sum + t.raised, 0);
@@ -235,7 +287,7 @@ export async function hostProjectBundle(eventId: string, code = "") {
   const ids = projects.rows.map((p) => p.id as string);
   const gewerke = ids.length
     ? await pool.query(
-        `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, copy_key
+        `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, locked, copy_key
          FROM gewerke WHERE project_id = ANY($1::uuid[]) ORDER BY sort_order, created_at`,
         [ids],
       )
@@ -279,6 +331,7 @@ export async function hostProjectBundle(eventId: string, code = "") {
             targetAmount: money(g.target_amount),
             sortOrder: g.sort_order as number,
             placeholder: Boolean(g.placeholder),
+            locked: Boolean(g.locked),
             hasPhoto: Boolean(g.photo_url),
             photoUrl: code ? photoUrl(code, "gewerke", g.id as string, g.photo_url as string | null) : null,
             ...progress(money(g.target_amount), raised),
@@ -381,7 +434,8 @@ export async function updateGewerk(eventId: string, gewerkId: string, input: Par
        description = COALESCE($4, g.description),
        target_amount = COALESCE($5, g.target_amount),
        sort_order = COALESCE($6, g.sort_order),
-       placeholder = COALESCE($7, g.placeholder)
+       placeholder = COALESCE($7, g.placeholder),
+       locked = COALESCE($8, g.locked)
      FROM projects p
      WHERE g.id = $1 AND g.project_id = p.id AND p.event_id = $2`,
     [
@@ -392,6 +446,7 @@ export async function updateGewerk(eventId: string, gewerkId: string, input: Par
       input.targetAmount === undefined ? null : money(input.targetAmount),
       input.sortOrder ?? null,
       input.placeholder ?? null,
+      input.locked ?? null,
     ],
   );
   if (!rowCount) throw httpError(404, "Gewerk not found");
@@ -450,18 +505,46 @@ export async function placeGewerkPledge(opts: {
   namedPublicly?: boolean;
   publicName?: string;
   showAmount?: boolean;
+  idempotencyKey?: string | null;
 }) {
+  const idempotencyKey = opts.idempotencyKey?.trim().slice(0, 128) || null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const gewerk = await client.query(
-      `SELECT g.id, g.target_amount
+      `SELECT g.id, g.target_amount, g.locked
        FROM gewerke g JOIN projects p ON p.id = g.project_id
        WHERE g.id = $1 AND p.event_id = $2
-       FOR UPDATE`,
+       FOR UPDATE OF g`,
       [opts.gewerkId, opts.eventId],
     );
     if (!gewerk.rows[0]) throw httpError(404, "Gewerk not found");
+    if (idempotencyKey) {
+      const existingRes = await client.query(
+        `SELECT id, amount, kind, payment_status, payment_provider, payment_ref, anonymous, public_name, show_amount
+         FROM project_pledges
+         WHERE gewerk_id = $1 AND guest_id = $2 AND idempotency_key = $3
+         LIMIT 1`,
+        [opts.gewerkId, opts.guestId, idempotencyKey],
+      );
+      const existing = existingRes.rows[0];
+      if (existing) {
+        await client.query("ROLLBACK");
+        return {
+          id: existing.id as string,
+          amount: money(existing.amount),
+          kind: existing.kind as "partial" | "full",
+          paymentStatus: existing.payment_status as string,
+          paymentProvider: (existing.payment_provider as string | null) ?? null,
+          paymentRef: (existing.payment_ref as string | null) ?? null,
+          anonymous: existing.anonymous !== false,
+          publicName: (existing.public_name as string) ?? "",
+          showAmount: Boolean(existing.show_amount),
+          idempotentReplay: true,
+        };
+      }
+    }
+    if (gewerk.rows[0].locked) throw httpError(409, "This trade is locked by the host");
     const raisedRes = await client.query(
       `SELECT COALESCE(SUM(amount), 0) AS raised FROM project_pledges
        WHERE gewerk_id = $1 AND payment_status <> 'void'`,
@@ -470,20 +553,21 @@ export async function placeGewerkPledge(opts: {
     const bar = progress(money(gewerk.rows[0].target_amount), money(raisedRes.rows[0].raised));
     if (bar.funded) throw httpError(409, "This trade is already funded");
     let amount = opts.mode === "full" ? bar.remaining : money(opts.amount ?? 0);
-    if (!(amount > 0)) throw httpError(400, "Enter an amount above zero");
+    if (!Number.isFinite(amount) || !(amount > 0)) throw httpError(400, "Enter an amount above zero");
     if (amount > bar.remaining + 0.001) throw httpError(400, "That is more than the amount still open");
     amount = money(Math.min(amount, bar.remaining));
     const kind = amount + 0.001 >= bar.remaining ? "full" : "partial";
     const named = opts.namedPublicly === true;
     const cleaned = cleanPublicName(opts.publicName ?? "");
     if (!cleaned.ok) throw httpError(400, cleaned.error);
-    const publicName = named ? cleaned.name || opts.guestName.trim().slice(0, 80) : "";
+    const fallbackName = safePublicLabel(opts.guestName).slice(0, 80);
+    const publicName = named ? cleaned.name || fallbackName : "";
     const showAmount = named && opts.showAmount === true;
     const inserted = await client.query(
-      `INSERT INTO project_pledges (gewerk_id, guest_id, amount, kind, payment_status, anonymous, public_name, show_amount)
-       VALUES ($1, $2, $3, $4, 'recorded', $5, $6, $7)
+      `INSERT INTO project_pledges (gewerk_id, guest_id, amount, kind, payment_status, anonymous, public_name, show_amount, idempotency_key)
+       VALUES ($1, $2, $3, $4, 'recorded', $5, $6, $7, $8)
        RETURNING id, amount, kind, payment_status, payment_provider, payment_ref, anonymous, public_name, show_amount`,
-      [opts.gewerkId, opts.guestId, amount, kind, !named, publicName, showAmount],
+      [opts.gewerkId, opts.guestId, amount, kind, !named, publicName, showAmount, idempotencyKey],
     );
     await client.query("COMMIT");
     const row = inserted.rows[0];
@@ -497,9 +581,14 @@ export async function placeGewerkPledge(opts: {
       anonymous: row.anonymous !== false,
       publicName: (row.public_name as string) ?? "",
       showAmount: Boolean(row.show_amount),
+      idempotentReplay: false,
     };
   } catch (e) {
-    await client.query("ROLLBACK");
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      /* transaction already aborted or closed */
+    }
     throw e;
   } finally {
     client.release();
