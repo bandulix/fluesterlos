@@ -163,9 +163,6 @@ export async function migrate() {
     ALTER TABLE guest_login_codes ADD COLUMN IF NOT EXISTS delivery TEXT NOT NULL DEFAULT 'desk';
 
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_method TEXT;
-    ALTER TABLE invoices DROP CONSTRAINT IF EXISTS invoices_payment_method_check;
-    ALTER TABLE invoices ADD CONSTRAINT invoices_payment_method_check
-      CHECK (payment_method IS NULL OR payment_method IN ('cash', 'bank_transfer', 'promptpay'));
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_by TEXT;
     ALTER TABLE invoice_lines ADD COLUMN IF NOT EXISTS handed_over_at TIMESTAMPTZ;
     ALTER TABLE invoice_lines ADD COLUMN IF NOT EXISTS handed_over_by TEXT;
