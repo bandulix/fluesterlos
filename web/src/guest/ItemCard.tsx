@@ -1,8 +1,8 @@
 import { memo } from "react";
 import { assetUrl, LiveItem } from "../lib/api";
 import { Currency, formatAmount } from "../lib/money";
-import { canStepDown, canStepUp, effectiveAmount, formatRemaining, isFixedPrice, ItemStatus, lotFace, onlyBuyNow } from "../lib/bidLogic";
-import { ringState } from "../lib/p2";
+import { canStepDown, canStepUp, effectiveAmount, formatRemaining, ItemStatus, lotFace } from "../lib/bidLogic";
+import { relativeAgo, ringState } from "../lib/p2";
 import { dedupeDescription } from "../lib/text";
 import { plural, t } from "../i18n";
 
@@ -20,6 +20,8 @@ export type ItemCardProps = {
   notice?: string | null;
   /** "3m ago" for the current leader, when a recent bid is known. */
   leadAgo?: string | null;
+  /** Server-synced epoch ms for relative timestamps in inline bid history. */
+  now?: number;
   /** Ring for the whole night. The last five minutes turn red. */
   remainingMs?: number;
   totalMs?: number;
@@ -30,6 +32,12 @@ export type ItemCardProps = {
   onEditMax?: () => void;
   onCancelMax?: () => void;
 };
+
+function formatBidAgo(iso: string, now: number): string {
+  const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+  const ago = relativeAgo(s);
+  return t(ago.key, ago.n != null ? { n: ago.n } : undefined);
+}
 
 function TimerRing({ remainingMs, totalMs }: { remainingMs: number; totalMs: number }) {
   const { fraction, urgent } = ringState(remainingMs, totalMs);
@@ -47,30 +55,26 @@ function TimerRing({ remainingMs, totalMs }: { remainingMs: number; totalMs: num
 }
 
 function ItemCardImpl({
-  item: it, ccy, status, eventStatus, chosen, busy, highlight, onStep, onBid, notice, leadAgo,
+  item: it, ccy, status, eventStatus, chosen, busy, highlight, onStep, onBid, notice, leadAgo, now,
   remainingMs, totalMs, watching, myMax, onWatch, onOpenHistory, onEditMax, onCancelMax,
 }: ItemCardProps) {
   const auctionClosed = eventStatus === "closed";
   const lotClosed = Boolean(it.closed);
   const open = eventStatus === "open" && !lotClosed;
   const closed = auctionClosed;
-  const sold = Boolean(it.soldViaBuyNow);
   const amount = effectiveAmount(chosen, it);
-  const buyNowOnly = onlyBuyNow(it);
-  const isBuyNow = it.buyNow != null && amount >= it.buyNow;
   const fmt = (n: number) => formatAmount(n, ccy);
-  const fixed = isFixedPrice(it);
-  // Bought outright (buy-now / fixed price): the buyer owns it ("Yours ✓"), everyone else sees "Sold".
-  // A lot the host closed early is settled the same way as the end of the night.
-  const face = lotFace({ auctionClosed, lotClosed, sold, bidCount: it.bidCount, status });
+  const face = lotFace({ auctionClosed, lotClosed, sold: false, bidCount: it.bidCount, status });
   const shownStatus = face.tone;
   const description = dedupeDescription(it.title, it.description);
   const titleId = `item-${it.id}-title`;
+  const history = it.bidHistory ?? [];
+  const previewHistory = history.slice(0, 4);
 
   return (
     <article
       id={`item-${it.id}`}
-      className={`g-item${shownStatus ? ` is-${shownStatus}` : ""}${highlight ? " is-flash" : ""}${sold || (closed && !status) ? " is-done" : ""}`}
+      className={`g-item${shownStatus ? ` is-${shownStatus}` : ""}${highlight ? " is-flash" : ""}${closed && !status ? " is-done" : ""}`}
       aria-labelledby={titleId}
     >
       <div className="g-item-media">
@@ -108,30 +112,21 @@ function ItemCardImpl({
         {it.retailValue != null && it.retailValue > 0 ? (
           <p className="g-value">{t("bid.value", { value: fmt(it.retailValue) })}</p>
         ) : null}
-        {fixed ? (
-          <div className="g-price">
-            <div>
-              <span className="g-price-label">{t("bid.fixedPrice")}</span>
-              <strong className="g-price-value">{fmt(it.buyNow!)}</strong>
-            </div>
+        <div className="g-price">
+          <div>
+            <span className="g-price-label">{t(face.price)}</span>
+            <strong className="g-price-value">{fmt(it.bidCount ? it.highBid : it.startingBid)}</strong>
+            {face.leader && it.highBidder ? <span className="g-leading">{t(face.leader, { name: it.highBidder })}</span> : null}
           </div>
-        ) : (
-          <div className="g-price">
-            <div>
-              <span className="g-price-label">{t(face.price)}</span>
-              <strong className="g-price-value">{fmt(it.bidCount ? it.highBid : it.startingBid)}</strong>
-              {face.leader && it.highBidder ? <span className="g-leading">{t(face.leader, { name: it.highBidder })}</span> : null}
-            </div>
-            {it.bidCount > 0 && onOpenHistory ? (
-              <button type="button" className="g-price-meta g-linkish" onClick={onOpenHistory}>
-                {plural("bid.oneBid", "bid.bids", it.bidCount)}
-              </button>
-            ) : (
-              <span className="g-price-meta">{it.bidCount ? plural("bid.oneBid", "bid.bids", it.bidCount) : t("bid.noBids")}</span>
-            )}
-          </div>
-        )}
-        {!fixed && face.showTopBid && it.highBidder && (
+          {it.bidCount > 0 && onOpenHistory ? (
+            <button type="button" className="g-price-meta g-linkish" onClick={onOpenHistory}>
+              {plural("bid.oneBid", "bid.bids", it.bidCount)}
+            </button>
+          ) : (
+            <span className="g-price-meta">{it.bidCount ? plural("bid.oneBid", "bid.bids", it.bidCount) : t("bid.noBids")}</span>
+          )}
+        </div>
+        {face.showTopBid && it.highBidder && (
           <div className="g-topbid">
             <span>
               <span className="g-price-label">{t("bid.topBid")}</span>
@@ -141,11 +136,33 @@ function ItemCardImpl({
           </div>
         )}
 
-        {sold ? (
-          <p className={`g-done-label${status === "winning" ? " is-won" : ""}`}>
-            {status === "winning" ? t("bid.yoursDone") : fixed ? t("bid.soldShort") : t("bid.soldBuyNow")}
-          </p>
-        ) : lotClosed ? (
+        {previewHistory.length > 0 && (
+          <div className="g-bid-history" aria-label={t("bid.historyTitle")}>
+            <div className="g-bid-history-head">
+              <span className="g-price-label">{t("bid.historyTitle")}</span>
+              {onOpenHistory && (
+                <button type="button" className="g-linkish g-bid-history-all" onClick={onOpenHistory}>
+                  {t("bid.historyViewAll", { n: it.bidCount || history.length })}
+                </button>
+              )}
+            </div>
+            <ol className="g-bid-history-list">
+              {previewHistory.map((entry, idx) => (
+                <li key={entry.id} className={idx === 0 ? "is-lead" : undefined}>
+                  <span className="g-bid-history-who">
+                    <span className="g-bid-history-name">{entry.bidderName}</span>
+                    {now != null && (
+                      <span className="g-bid-history-ago">{formatBidAgo(entry.createdAt, now)}</span>
+                    )}
+                  </span>
+                  <strong className="g-bid-history-amt">{fmt(entry.amount)}</strong>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+
+        {lotClosed ? (
           <p className="g-done-label">{t("lot.closed")}</p>
         ) : closed ? (
           <p className={`g-done-label${status === "winning" ? " is-won" : ""}`}>
@@ -153,71 +170,49 @@ function ItemCardImpl({
           </p>
         ) : (
           <div className="g-actions">
-            {!buyNowOnly && (
-              <>
-                <div className="g-stepper" role="group" aria-label={it.title}>
-                  <button
-                    type="button"
-                    className="g-step"
-                    aria-label={t("bid.less")}
-                    disabled={!open || busy || !canStepDown(amount, it)}
-                    onClick={() => onStep(it.id, -1)}
-                  >
-                    −
-                  </button>
-                  <span className="g-step-amount">{fmt(amount)}</span>
-                  <button
-                    type="button"
-                    className="g-step"
-                    aria-label={t("bid.more")}
-                    disabled={!open || busy || !canStepUp(amount, it)}
-                    onClick={() => onStep(it.id, 1)}
-                  >
-                    +
-                  </button>
-                </div>
-                {notice ? <p className="g-inline-error" role="alert">{notice}</p> : null}
-                {myMax != null && myMax > 0 && (
-                  <p className="g-maxline">
-                    <span>{t("max.yours", { amount: fmt(myMax) })}</span>
-                    <button type="button" onClick={onEditMax}>{t("max.edit")}</button>
-                    <button type="button" onClick={onCancelMax}>{t("max.cancel")}</button>
-                  </p>
-                )}
-                <div className="g-bid-row">
-                  <button
-                    type="button"
-                    className={`g-bid${isBuyNow ? " is-buynow" : ""}`}
-                    disabled={!open || busy}
-                    aria-busy={busy}
-                    onClick={() => onBid(it, amount)}
-                  >
-                    {busy ? t("bid.sending") : !open ? t("bid.notOpen") : isBuyNow ? t("bid.buyNow", { amount: fmt(amount) }) : t("bid.button", { amount: fmt(amount) })}
-                  </button>
-                </div>
-              </>
-            )}
-            {it.buyNow != null && (buyNowOnly || !isBuyNow) && (
+            <div className="g-stepper" role="group" aria-label={it.title}>
               <button
                 type="button"
-                className={buyNowOnly ? "g-bid is-buynow" : "g-buynow"}
-                disabled={!open || busy}
-                onClick={() => onBid(it, it.buyNow!)}
+                className="g-step"
+                aria-label={t("bid.less")}
+                disabled={!open || busy || !canStepDown(amount, it)}
+                onClick={() => onStep(it.id, -1)}
               >
-                {busy
-                  ? t("bid.sending")
-                  : !open
-                    ? t("bid.notOpen")
-                    : fixed
-                      ? t("bid.buyFor", { amount: fmt(it.buyNow) })
-                      : buyNowOnly
-                        ? t("bid.buyNow", { amount: fmt(it.buyNow) })
-                        : t("bid.buyNowAlt", { amount: fmt(it.buyNow) })}
+                −
               </button>
+              <span className="g-step-amount">{fmt(amount)}</span>
+              <button
+                type="button"
+                className="g-step"
+                aria-label={t("bid.more")}
+                disabled={!open || busy || !canStepUp(amount, it)}
+                onClick={() => onStep(it.id, 1)}
+              >
+                +
+              </button>
+            </div>
+            {notice ? <p className="g-inline-error" role="alert">{notice}</p> : null}
+            {myMax != null && myMax > 0 && (
+              <p className="g-maxline">
+                <span>{t("max.yours", { amount: fmt(myMax) })}</span>
+                <button type="button" onClick={onEditMax}>{t("max.edit")}</button>
+                <button type="button" onClick={onCancelMax}>{t("max.cancel")}</button>
+              </p>
             )}
+            <div className="g-bid-row">
+              <button
+                type="button"
+                className="g-bid"
+                disabled={!open || busy}
+                aria-busy={busy}
+                onClick={() => onBid(it, amount)}
+              >
+                {busy ? t("bid.sending") : !open ? t("bid.notOpen") : t("bid.button", { amount: fmt(amount) })}
+              </button>
+            </div>
           </div>
         )}
-        {open && myMax == null && onEditMax && !fixed && !sold && (
+        {open && myMax == null && onEditMax && (
           <button type="button" className="g-max-open" onClick={onEditMax}>{t("max.set")}</button>
         )}
       </div>

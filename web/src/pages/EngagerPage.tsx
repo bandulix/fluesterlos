@@ -17,7 +17,6 @@ import { roomMain } from "../lib/paddleLogic";
 import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
 import { SponsorBadge } from "../components/SponsorBadge";
-import { isFixedPrice } from "../lib/bidLogic";
 import { BOARD_PAGE_MS, chunk, gridFit, hotItemIds, pageCount, pageSlice, shortJoin, spotlightAt, topLot } from "../lib/bigScreen";
 import { asScreenLang, countLabel, translate, type ScreenLang } from "../i18n";
 import { Dual, Line } from "../components/ScreenLine";
@@ -479,9 +478,11 @@ export function EngagerPage() {
     pledgeKey,
     lastProjectPledge,
     projectPledgeKey,
+    extendedKey,
     clockOffsetMs,
   } = useLive(code);
   const reduceMotion = usePrefersReducedMotion();
+  const [antiSnipeExtended, setAntiSnipeExtended] = useState(false);
   const [flash, setFlash] = useState(false);
   const [flashItem, setFlashItem] = useState<string | null>(null);
   const [glowItem, setGlowItem] = useState<string | null>(null);
@@ -586,6 +587,13 @@ export function EngagerPage() {
   }, [projectPledgeKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    if (!extendedKey) return;
+    setAntiSnipeExtended(true);
+    const id = window.setTimeout(() => setAntiSnipeExtended(false), 20_000);
+    return () => window.clearTimeout(id);
+  }, [extendedKey]);
+
+  useEffect(() => {
     if (!activity) return;
     const id = window.setTimeout(() => setActivity(null), reduceMotion ? 3200 : 5500);
     return () => window.clearTimeout(id);
@@ -670,7 +678,7 @@ export function EngagerPage() {
 
   const hot = useMemo(() => hotItemIds(items, live?.recentBids ?? [], now), [items, live, now]);
   const rankOf = useMemo(() => {
-    const top = [...items].filter((it) => it.bidCount > 0 && !it.soldViaBuyNow).sort((a, b) => b.highBid - a.highBid || a.sortOrder - b.sortOrder).slice(0, 3);
+    const top = [...items].filter((it) => it.bidCount > 0).sort((a, b) => b.highBid - a.highBid || a.sortOrder - b.sortOrder).slice(0, 3);
     return new Map(top.map((it, i) => [it.id, i + 1]));
   }, [items]);
 
@@ -800,6 +808,7 @@ export function EngagerPage() {
           now={serverNow}
           reduceMotion={reduceMotion}
           screenLang={screenLang}
+          extendedNotice={antiSnipeExtended}
         />
       )}
 
@@ -900,7 +909,7 @@ export function EngagerPage() {
                     <span className="spot-label"><Dual mode={screenLang} text={(lang) => spotLabel(lang, highlight, true)} /></span>
                     <span className="big-amount">{money(spotAmount(highlight))}</span>
                   </p>
-                  {(highlight.bidCount > 0 || highlight.soldViaBuyNow) && (
+                  {highlight.bidCount > 0 && (
                     <p className="muted spot-sub">
                       <Dual mode={screenLang} text={(lang) => translate(lang, "screen.wonBy", { name: highlight.highBidder ?? "—" })} />
                     </p>
@@ -1097,7 +1106,7 @@ export function EngagerPage() {
               return (
                 <li
                   key={it.id}
-                  className={`board-item${flashItem === it.id ? " is-flash" : ""}${glowItem === it.id ? " is-glow" : ""}${it.soldViaBuyNow ? " is-sold" : ""}${isHot ? " is-hot" : ""}`}
+                  className={`board-item${flashItem === it.id ? " is-flash" : ""}${glowItem === it.id ? " is-glow" : ""}${isHot ? " is-hot" : ""}`}
                 >
                   {rank != null && <span className={`board-rank rank-${rank}`}>{rank}</span>}
                   {it.photoUrl ? <img src={assetUrl(it.photoUrl)} alt="" /> : <span className="board-thumb" aria-hidden="true">🎁</span>}
@@ -1106,7 +1115,7 @@ export function EngagerPage() {
                       {isHot && !rank && <span className="hot-badge"><Line mode={screenLang} k="screen.hotBadge" /></span>}
                       {it.title}
                     </p>
-                    <p className="board-amount">{money(it.bidCount ? it.highBid : isFixedPrice(it) ? it.buyNow! : it.startingBid)}</p>
+                    <p className="board-amount">{money(it.bidCount ? it.highBid : it.startingBid)}</p>
                     <p className="board-meta"><Dual mode={screenLang} text={(lang) => cardMeta(lang, it, closed)} /></p>
                   </div>
                 </li>

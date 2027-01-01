@@ -59,20 +59,18 @@ export function filterCounts(
   return c;
 }
 
-type Biddable = Pick<LiveItem, "bidCount" | "startingBid" | "highBid" | "minIncrement" | "buyNow">;
+type Biddable = Pick<LiveItem, "bidCount" | "startingBid" | "highBid" | "minIncrement"> & { buyNow?: number | null };
 
 /**
- * The amount on the big button: the guest's stepped amount, but never below the current minimum
- * (the high bid may have moved while they looked) and never above buy-now.
+ * The amount on the big button: the guest's stepped amount, never below the current minimum
+ * (the high bid may have moved while they looked). Classic auctions have no buy-now cap.
  */
 export function effectiveAmount(chosen: number | undefined, it: Biddable): number {
   const min = minNextBid(it);
-  let amount = chosen == null || chosen < min ? min : chosen;
-  if (it.buyNow != null && amount > it.buyNow) amount = Math.max(min, it.buyNow);
-  return amount;
+  return chosen == null || chosen < min ? min : chosen;
 }
 
-/** +/- stepper: one increment at a time, clamped to [minimum, buy-now]. */
+/** +/- stepper: one increment at a time, clamped at the minimum next bid. */
 export function stepAmount(current: number, dir: 1 | -1, it: Biddable): number {
   return effectiveAmount(current + dir * it.minIncrement, it);
 }
@@ -81,18 +79,18 @@ export function canStepDown(current: number, it: Biddable): boolean {
   return current > minNextBid(it);
 }
 
-export function canStepUp(current: number, it: Biddable): boolean {
-  return it.buyNow == null || current < it.buyNow;
+export function canStepUp(_current: number, _it: Biddable): boolean {
+  return true;
 }
 
-/** Fixed-price lot: buy-now equals the starting bid, so there is nothing to bid — only "Buy". */
-export function isFixedPrice(it: Pick<LiveItem, "buyNow" | "startingBid">): boolean {
-  return it.buyNow != null && it.buyNow === it.startingBid;
+/** Buy-now / fixed-price is disabled for Typ A classic auctions. */
+export function isFixedPrice(_it?: Pick<LiveItem, "buyNow" | "startingBid">): boolean {
+  return false;
 }
 
-/** When the next normal bid reaches buy-now, buy-now is the only (and cheaper) way to win. */
-export function onlyBuyNow(it: Biddable): boolean {
-  return it.buyNow != null && minNextBid(it) >= it.buyNow;
+/** Buy-now is disabled for Typ A classic auctions. */
+export function onlyBuyNow(_it?: Biddable): boolean {
+  return false;
 }
 
 /** Items that just went from "winning" to "outbid" (for the banner + vibration). */

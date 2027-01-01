@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { pool } from "./db.js";
-import { auctionStatus, money, type AuctionStatus } from "./auction.js";
+import { BUY_NOW_DISABLED_ERROR, auctionStatus, money, type AuctionStatus } from "./auction.js";
 import { publish } from "./sse.js";
 import { contentTypeFor, readDataFile, saveUpload } from "./storage.js";
 import { isImageFile, upsertSponsor } from "./sponsors.js";
@@ -244,6 +244,9 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
     const startingBid = num("startingBid");
     const minIncrement = num("minIncrement");
     const buyNow = num("buyNow");
+    if (buyNow != null) {
+      return reply.code(400).send({ error: BUY_NOW_DISABLED_ERROR });
+    }
     const retailValue = num("retailValue");
     if (retailValue != null && retailValue < 0) return reply.code(400).send({ error: "retailValue must be a positive number" });
     const notes = str("notes")?.slice(0, 2000);
@@ -257,19 +260,16 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
     const cur = {
       startingBid: money(item.starting_bid),
       minIncrement: money(item.min_increment),
-      buyNow: item.buy_now == null ? null : money(item.buy_now),
       kind: item.kind as string,
     };
     const next = {
       startingBid: startingBid ?? cur.startingBid,
       minIncrement: minIncrement ?? cur.minIncrement,
-      buyNow: buyNow === undefined ? cur.buyNow : buyNow,
       kind: kind ?? cur.kind,
     };
     const pricingChanged =
       next.startingBid !== cur.startingBid ||
       next.minIncrement !== cur.minIncrement ||
-      next.buyNow !== cur.buyNow ||
       next.kind !== cur.kind;
     const closed = auctionStatus(ctx.event.starts_at, ctx.event.ends_at) === "closed";
     if (pricingChanged && closed) {
@@ -277,9 +277,6 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
     }
     if (pricingChanged && item.bid_count > 0) {
       return reply.code(409).send({ error: "This item has bids: prices and type can't change any more" });
-    }
-    if (next.buyNow != null && !(next.buyNow >= next.startingBid)) {
-      return reply.code(400).send({ error: "buyNow must be at least startingBid" });
     }
 
     const photo = files.find((f) => f.fieldname === "photo");
@@ -313,7 +310,7 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
         description ?? null,
         next.startingBid,
         next.minIncrement,
-        next.buyNow,
+        null,
         next.kind,
         sponsorId !== undefined,
         sponsorId ?? null,

@@ -135,21 +135,18 @@ export function spotlightAt<T extends SpotItem>(step: number, items: T[], recent
 
 export type SpotlightText = { label: string; amount: number; sub: string };
 
-/** The spotlight's label / amount / sub-line, from that item's own state. */
+/** The spotlight's label / amount / sub-line, from that item's own state. Classic Typ A auctions have no buy-now/fixed-price. */
 export function spotlightText(
-  it: { bidCount: number; highBid: number; startingBid: number; buyNow: number | null; soldViaBuyNow?: boolean; highBidder?: string | null; closed?: boolean },
+  it: { bidCount: number; highBid: number; startingBid: number; buyNow?: number | null; soldViaBuyNow?: boolean; highBidder?: string | null; closed?: boolean },
   closed: boolean,
 ): SpotlightText {
   const settled = closed || Boolean(it.closed);
-  const fixed = it.buyNow != null && it.buyNow === it.startingBid;
-  if (it.soldViaBuyNow) return { label: fixed ? "Sold at fixed price" : "Sold (buy now)", amount: it.highBid, sub: it.highBidder ? `Bought by ${it.highBidder}` : "Sold" };
   if (it.bidCount > 0) {
     const bids = `${it.bidCount} ${it.bidCount === 1 ? "bid" : "bids"}`;
     return settled
       ? { label: "Winning bid", amount: it.highBid, sub: `Won by ${it.highBidder ?? "—"} · ${bids}` }
       : { label: "Current bid", amount: it.highBid, sub: `Leading: ${it.highBidder ?? "—"} · ${bids}` };
   }
-  if (fixed) return { label: "Fixed price", amount: it.buyNow!, sub: settled ? "Not sold" : "Buy it now — scan to bid" };
   return { label: "Starting bid", amount: it.startingBid, sub: settled ? "No bids" : "No bids yet — be the first!" };
 }
 

@@ -701,7 +701,7 @@ export function registerTablePdfRoutes(
       description: (r.description as string) ?? "",
       sponsorName: (r.sponsor_name as string | null) ?? null,
       startingBid: money(r.starting_bid),
-      buyNow: r.buy_now == null ? null : money(r.buy_now),
+      buyNow: null,
       retailValue: r.retail_value == null ? null : money(r.retail_value),
       itemKind: r.kind === "physical" ? "physical" : "voucher",
       currency,

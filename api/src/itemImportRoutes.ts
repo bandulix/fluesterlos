@@ -344,7 +344,7 @@ export function registerItemImportRoutes(
             photoPaths.get(d.key) ?? null,
             d.startingBid,
             d.increment,
-            d.buyNow,
+            null,
             sort++,
             d.kind,
             d.sponsor ? sponsorIds.get(d.sponsor.toLowerCase()) ?? null : null,

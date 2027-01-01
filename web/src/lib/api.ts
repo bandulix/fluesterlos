@@ -3,6 +3,12 @@ export const API_BASE = (envApi && envApi.length > 0) ? envApi.replace(/\/$/, ""
 
 export type Sponsor = { id: string; name: string; logoUrl: string | null };
 export type ItemKind = "voucher" | "physical";
+export type BidHistoryEntry = {
+  id: string;
+  amount: number;
+  bidderName: string;
+  createdAt: string;
+};
 
 export type LivePayload = {
   event: {
@@ -47,6 +53,8 @@ export type LivePayload = {
     /** Opaque key of the current leader; compare with GET /me leaderKey. */
     leaderKey?: string | null;
     bidCount: number;
+    /** Recent bids on this item (public display name / pseudonym only — never email or phone). */
+    bidHistory?: BidHistoryEntry[];
     /** Host closed this lot while the auction is still open. */
     closed?: boolean;
     hasVoucher?: boolean;

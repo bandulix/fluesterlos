@@ -53,16 +53,15 @@ describe("big screen paging", () => {
 
 describe("host item list price line", () => {
   const thb = parseCurrency("THB");
-  it("says 'Starting … · no bids' instead of 'high … · 0 bids'", () => {
+  it("says 'Starting … · no bids' or 'High … · N bids' (classic auctions have no fixed-price / buy-now)", () => {
     expect(hostPriceLine({ soldViaBuyNow: false, highBid: 2000, buyNow: null, startingBid: 2000, bidCount: 0 }, thb)).toBe("Starting ฿2,000 · no bids");
     expect(hostPriceLine({ soldViaBuyNow: false, highBid: 2400, buyNow: null, startingBid: 2000, bidCount: 3 }, thb)).toBe("High ฿2,400 · 3 bids");
-    expect(hostPriceLine({ soldViaBuyNow: false, highBid: 3000, buyNow: 3000, startingBid: 3000, bidCount: 0 }, thb)).toBe("Fixed price ฿3,000");
-    expect(hostPriceLine({ soldViaBuyNow: true, highBid: 3000, buyNow: 3000, startingBid: 3000, bidCount: 1 }, thb)).toBe("Sold at fixed price ฿3,000");
-    expect(hostPriceLine({ soldViaBuyNow: true, highBid: 5000, buyNow: 5000, startingBid: 2000, bidCount: 2 }, thb)).toBe("Sold ฿5,000 (buy now)");
+    expect(hostPriceLine({ soldViaBuyNow: false, highBid: 3000, buyNow: 3000, startingBid: 3000, bidCount: 0 }, thb)).toBe("Starting ฿3,000 · no bids");
+    expect(hostPriceLine({ soldViaBuyNow: true, highBid: 5000, buyNow: 5000, startingBid: 2000, bidCount: 2 }, thb)).toBe("High ฿5,000 · 2 bids");
   });
 
-  it("fixed price = buy-now equals the starting bid", () => {
-    expect(isFixedPrice({ buyNow: 3000, startingBid: 3000 })).toBe(true);
+  it("fixed price is disabled for Typ A classic auctions", () => {
+    expect(isFixedPrice({ buyNow: 3000, startingBid: 3000 })).toBe(false);
     expect(isFixedPrice({ buyNow: 5000, startingBid: 3000 })).toBe(false);
     expect(isFixedPrice({ buyNow: null, startingBid: 3000 })).toBe(false);
   });

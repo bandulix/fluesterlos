@@ -1371,8 +1371,90 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
 @media (prefers-reduced-motion: reduce) {
   .g-join-school-bar > span,
   .g-school-strip,
-  .g-celebrate-banner {
+  .g-celebrate-banner,
+  .g-extended-banner {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* —— Classic auction anti-sniping extension & inline bid history —— */
+.g-timer.is-extended {
+  border-color: var(--accent, #f7a410);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+}
+.g-extended-banner {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent, #f7a410) 18%, var(--card-nested, #161e32));
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  color: var(--accent, #f7a410);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.g-bid-history {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--card-nested, #161e32);
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 14%, transparent);
+}
+.g-bid-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.g-bid-history-all {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent, #f7a410);
+}
+.g-bid-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.g-bid-history-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--muted, #94a3b8);
+}
+.g-bid-history-list li.is-lead {
+  color: var(--text-strong, #fff);
+  font-weight: 600;
+}
+.g-bid-history-who {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+.g-bid-history-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.g-bid-history-ago {
+  flex: none;
+  font-size: 0.74rem;
+  color: var(--muted, #94a3b8);
+}
+.g-bid-history-amt {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent, #f7a410);
 }

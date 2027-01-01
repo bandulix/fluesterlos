@@ -2,6 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import ExcelJS from "exceljs";
 import Fastify from "fastify";
 import { pool } from "../src/db.js";
+import {
+  ANTI_SNIPING_EXTENSION_SECONDS,
+  BUY_NOW_DISABLED_ERROR,
+  computeAntiSnipingEndsAt,
+  publicBidderName,
+  shouldTriggerAntiSniping,
+} from "../src/auction.js";
+import { registerRestRoutes } from "../src/rest.js";
 import { resolveGuestJoinTarget, validateGuestJoinInput } from "../src/guestAuth.js";
 import { computeCombinedInvoiceTotals } from "../src/invoices.js";
 import { promptPayPayload } from "../src/promptpay.js";
@@ -360,6 +368,277 @@ describe("A4 table PDF generation with QR codes", () => {
       }
     } finally {
       querySpy.mockRestore();
+      await app.close();
+    }
+  });
+});
+
+describe("Typ A classic auction: anti-sniping, buy-now disabled, bid history & concurrency (unit)", () => {
+  it("triggers anti-sniping (+120s) strictly when 0 < endsAt - now <= 120s", () => {
+    const now = new Date("2027-01-01T20:00:00.000Z");
+    expect(shouldTriggerAntiSniping(new Date("2027-01-01T20:02:00.000Z"), now)).toBe(true);
+    expect(shouldTriggerAntiSniping(new Date("2027-01-01T20:00:01.000Z"), now)).toBe(true);
+    expect(shouldTriggerAntiSniping(new Date("2027-01-01T20:02:01.000Z"), now)).toBe(false);
+    expect(shouldTriggerAntiSniping(new Date("2027-01-01T20:00:00.000Z"), now)).toBe(false);
+    expect(shouldTriggerAntiSniping(new Date("2027-01-01T19:59:59.000Z"), now)).toBe(false);
+
+    const extended = computeAntiSnipingEndsAt(new Date("2027-01-01T20:01:00.000Z"), now);
+    expect(extended.toISOString()).toBe("2027-01-01T20:03:00.000Z");
+  });
+
+  it("publicBidderName returns display name/pseudonym and never leaks email or phone", () => {
+    expect(publicBidderName({ name: "TigerFan", displayName: "Anna Müller", guestNo: 7 })).toBe("TigerFan");
+    expect(publicBidderName({ name: "anna@example.org", displayName: "Anna Müller", guestNo: 7 })).toBe("Anna Müller");
+    expect(publicBidderName({ name: "anna@example.org", displayName: "+66812345678", guestNo: 7 })).toBe("Guest 7");
+    expect(publicBidderName({ name: "081 234 5678", displayName: null, guestNo: 12 })).toBe("Guest 12");
+    expect(publicBidderName({ name: "", displayName: "", guestNo: null })).toBe("Guest");
+  });
+
+  it("rejects POST /buy-now with 410, rejects host buyNow creation, extends +120s in final 120s, and serializes concurrent Promise.all bids", async () => {
+    const eventId = "11111111-1111-4111-8111-111111111111";
+    const itemId = "22222222-2222-4222-8222-222222222222";
+    const startsAt = new Date(Date.now() - 60_000);
+    let endsAt = new Date(Date.now() + 60_000); // 60s remaining -> inside anti-sniping window
+
+    const guests = new Map(
+      Array.from({ length: 5 }, (_, i) => [
+        `tok-${i}`,
+        {
+          id: `00000000-0000-4000-8000-00000000000${i + 1}`,
+          event_id: eventId,
+          name: `Pseudonym ${i + 1}`,
+          display_name: `Guest ${i + 1}`,
+          guest_no: i + 1,
+          email: `secret${i + 1}@example.org`,
+          phone: `+6681000000${i}`,
+          token: `tok-${i}`,
+        },
+      ]),
+    );
+
+    const storedBids: Array<{ id: string; item_id: string; guest_id: string; amount: number; created_at: Date }> = [];
+    // Simple mutex to emulate Postgres row-level FOR UPDATE serialization in unit test.
+    let lockChain = Promise.resolve();
+    const acquireLock = async () => {
+      let release!: () => void;
+      const next = new Promise<void>((r) => {
+        release = r;
+      });
+      const prev = lockChain;
+      lockChain = lockChain.then(() => next);
+      await prev;
+      return release;
+    };
+
+    const app = Fastify({ logger: false });
+    const multipartPlugin = (await import("@fastify/multipart")).default;
+    await app.register(multipartPlugin);
+
+    registerRestRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) =>
+        code === "gala26"
+          ? { id: eventId, code: "gala26", title: "Gala", starts_at: startsAt, ends_at: endsAt, currency: "THB" }
+          : undefined,
+      buildLivePayload: async () => ({
+        event: { id: eventId, code: "gala26", endsAt: endsAt.toISOString() },
+        items: [
+          {
+            id: itemId,
+            buyNow: null,
+            soldViaBuyNow: false,
+            highBid: storedBids.length ? Math.max(...storedBids.map((b) => b.amount)) : 1000,
+            bidCount: storedBids.length,
+            bidHistory: [...storedBids]
+              .sort((a, b) => b.amount - a.amount)
+              .map((b) => ({
+                id: b.id,
+                amount: b.amount,
+                bidderName: [...guests.values()].find((g) => g.id === b.guest_id)?.name ?? "Guest",
+                createdAt: b.created_at.toISOString(),
+              })),
+          },
+        ],
+      }),
+      requireHost: async () => ({ email: "host@example.org" }),
+    });
+    await app.ready();
+
+    const poolQuerySpy = vi.spyOn(pool, "query").mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (typeof sql === "string" && sql.includes("FROM guests WHERE token = $1")) {
+        const g = guests.get(String(params?.[0] ?? ""));
+        return { rows: g ? [g] : [] };
+      }
+      return { rows: [] };
+    }) as unknown as typeof pool.query);
+
+    let extUpdates = 0;
+    const poolConnectSpy = vi.spyOn(pool, "connect").mockImplementation((async () => {
+      let release: (() => void) | null = null;
+      let stagedBid: (typeof storedBids)[number] | null = null;
+      let stagedEndsAt: Date | null = null;
+      return {
+        query: async (sql: string, params?: unknown[]) => {
+          const s = sql.trim();
+          if (s === "BEGIN") {
+            release = await acquireLock();
+            return { rows: [] };
+          }
+          if (s === "COMMIT") {
+            if (stagedBid) storedBids.push(stagedBid);
+            if (stagedEndsAt) endsAt = stagedEndsAt;
+            stagedBid = null;
+            stagedEndsAt = null;
+            release?.();
+            release = null;
+            return { rows: [] };
+          }
+          if (s === "ROLLBACK") {
+            stagedBid = null;
+            stagedEndsAt = null;
+            release?.();
+            release = null;
+            return { rows: [] };
+          }
+          if (s.includes("FROM events WHERE id = $1 FOR UPDATE")) {
+            return { rows: [{ starts_at: startsAt, ends_at: endsAt, db_now: new Date() }] };
+          }
+          if (s.includes("FROM items WHERE id = $1 AND event_id = $2 FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: itemId,
+                  event_id: eventId,
+                  title: "Classic Lot",
+                  starting_bid: "1000",
+                  min_increment: "100",
+                  buy_now: null,
+                  closed_at: null,
+                },
+              ],
+            };
+          }
+          if (s.includes("COALESCE(MAX(amount), $1) AS high FROM bids")) {
+            const max = storedBids.length ? Math.max(...storedBids.map((b) => b.amount)) : Number(params?.[0] ?? 1000);
+            return { rows: [{ high: String(max) }] };
+          }
+          if (s.includes("SELECT COUNT(*)::int AS c FROM bids")) {
+            return { rows: [{ c: storedBids.length }] };
+          }
+          if (s.startsWith("INSERT INTO bids")) {
+            const amount = Number(params?.[2]);
+            stagedBid = {
+              id: `bid-${storedBids.length + 1}-${amount}`,
+              item_id: itemId,
+              guest_id: String(params?.[1]),
+              amount,
+              created_at: new Date(),
+            };
+            return { rows: [stagedBid] };
+          }
+          if (s.includes("SELECT guest_id, amount, created_at FROM bids")) {
+            const all = stagedBid ? [...storedBids, stagedBid] : storedBids;
+            return { rows: all };
+          }
+          if (s.includes("FROM max_bids")) {
+            return { rows: [] };
+          }
+          if (s.includes("SELECT guest_id FROM bids WHERE item_id = $1 ORDER BY amount DESC")) {
+            const all = stagedBid ? [...storedBids, stagedBid] : storedBids;
+            const top = [...all].sort((a, b) => b.amount - a.amount)[0];
+            return { rows: top ? [{ guest_id: top.guest_id }] : [] };
+          }
+          if (s.includes("COALESCE(MAX(amount), 0) AS high FROM bids")) {
+            const all = stagedBid ? [...storedBids, stagedBid] : storedBids;
+            const max = all.length ? Math.max(...all.map((b) => b.amount)) : 0;
+            return { rows: [{ high: String(max) }] };
+          }
+          if (s.includes("UPDATE events SET ends_at = GREATEST(ends_at, now()) + make_interval")) {
+            extUpdates += 1;
+            const secs = Number(params?.[1] ?? ANTI_SNIPING_EXTENSION_SECONDS);
+            stagedEndsAt = new Date(Math.max(endsAt.getTime(), Date.now()) + secs * 1000);
+            return { rows: [{ ends_at: stagedEndsAt }] };
+          }
+          return { rows: [] };
+        },
+        release: () => {
+          release?.();
+          release = null;
+        },
+      };
+    }) as unknown as typeof pool.connect);
+
+    try {
+      // 1) Buy-now endpoint returns 410 Gone
+      const bn = await app.inject({
+        method: "POST",
+        url: `/api/events/gala26/items/${itemId}/buy-now`,
+        payload: {},
+      });
+      expect(bn.statusCode).toBe(410);
+      expect(bn.json().error).toBe(BUY_NOW_DISABLED_ERROR);
+
+      // 2) Host item creation with buyNow returns 400
+      const boundary = "----unitbuynow";
+      const formBody = [
+        `--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\nLot\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="startingBid"\r\n\r\n1000\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="minIncrement"\r\n\r\n100\r\n`,
+        `--${boundary}\r\nContent-Disposition: form-data; name="buyNow"\r\n\r\n3000\r\n`,
+        `--${boundary}--\r\n`,
+      ].join("");
+      const badCreate = await app.inject({
+        method: "POST",
+        url: "/api/host/events/gala26/items",
+        headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+        payload: formBody,
+      });
+      expect(badCreate.statusCode).toBe(400);
+      expect(badCreate.json().error).toBe(BUY_NOW_DISABLED_ERROR);
+
+      // 3) Concurrent Promise.all bids inside final 60s:
+      //    All 5 race at 1000 -> exactly 1 wins AND triggers atomic +120s anti-sniping extension!
+      const beforeEnd = endsAt.getTime();
+      const raceSame = await Promise.all(
+        Array.from({ length: 5 }, (_, i) =>
+          app.inject({
+            method: "POST",
+            url: "/api/events/gala26/bids",
+            headers: { "x-guest-token": `tok-${i}` },
+            payload: { itemId, amount: 1000 },
+          }),
+        ),
+      );
+      const winners = raceSame.filter((r) => r.statusCode === 200);
+      const losers = raceSame.filter((r) => r.statusCode === 400);
+      expect(winners).toHaveLength(1);
+      expect(losers).toHaveLength(4);
+      expect(winners[0].json()).toMatchObject({ ok: true, amount: 1000, buyNow: false, extended: true });
+      expect(extUpdates).toBe(1);
+      expect(endsAt.getTime() - beforeEnd).toBeGreaterThanOrEqual(119_000);
+
+      // 4) Concurrent Promise.all strictly-increasing bids now outside 120s (~180s left):
+      //    No lost updates, final highBid = 1500, and no further anti-sniping extension.
+      const ladder = await Promise.all(
+        [1100, 1200, 1300, 1400, 1500].map((amt, i) =>
+          app.inject({
+            method: "POST",
+            url: "/api/events/gala26/bids",
+            headers: { "x-guest-token": `tok-${i}` },
+            payload: { itemId, amount: amt },
+          }),
+        ),
+      );
+      const acceptedLadder = ladder.filter((r) => r.statusCode === 200);
+      expect(acceptedLadder.length).toBeGreaterThanOrEqual(1);
+      for (const r of acceptedLadder) {
+        expect(r.json().extended).toBe(false);
+      }
+      expect(Math.max(...storedBids.map((b) => b.amount))).toBe(1500);
+      expect(extUpdates).toBe(1);
+    } finally {
+      poolQuerySpy.mockRestore();
+      poolConnectSpy.mockRestore();
       await app.close();
     }
   });

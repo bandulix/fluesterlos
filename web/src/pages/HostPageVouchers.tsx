@@ -48,7 +48,6 @@ type DraftItem = {
   photo: File | null;
   startingBid: string;
   minIncrement: string;
-  buyNow: string;
   kind: ItemKind;
   voucher: File | null;
   sponsorName: string;
@@ -61,7 +60,6 @@ const emptyItem = (): DraftItem => ({
   photo: null,
   startingBid: "10",
   minIncrement: "5",
-  buyNow: "",
   kind: "voucher",
   voucher: null,
   sponsorName: "",
@@ -343,7 +341,6 @@ export function HostPage() {
         form.append("description", it.description.trim());
         form.append("startingBid", String(Number(it.startingBid)));
         form.append("minIncrement", String(Number(it.minIncrement)));
-        if (it.buyNow.trim()) form.append("buyNow", String(Number(it.buyNow)));
         form.append("kind", it.kind);
         if (it.kind === "voucher" && it.voucher) form.append("voucherPdf", it.voucher, it.voucher.name);
         if (it.sponsorName.trim()) {
@@ -852,7 +849,6 @@ export function HostPage() {
               <div className="row">
                 <label>Starting <input type="number" step="0.01" value={it.startingBid} onChange={(e) => updateItem(idx, { startingBid: e.target.value })} /></label>
                 <label>Min + <input type="number" step="0.01" value={it.minIncrement} onChange={(e) => updateItem(idx, { minIncrement: e.target.value })} /></label>
-                <label>Buy now <input type="number" step="0.01" value={it.buyNow} onChange={(e) => updateItem(idx, { buyNow: e.target.value })} /></label>
               </div>
             </div>
           ))}

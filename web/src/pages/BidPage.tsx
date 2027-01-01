@@ -62,8 +62,9 @@ export function BidPage() {
   const deepItemId = searchParams.get("item");
   const deepHandled = useRef<string | null>(null);
   const token = getGuestToken(code);
-  const { live, error, flashKey, lastBid, lastPledge, pledgeKey, clockOffsetMs } = useLive(code);
+  const { live, error, flashKey, lastBid, lastPledge, pledgeKey, extendedKey, clockOffsetMs } = useLive(code);
   const now = useNow(clockOffsetMs);
+  const [antiSnipeExtended, setAntiSnipeExtended] = useState(false);
   const [me, setMe] = useState<GuestMe | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, number>>({});
@@ -147,6 +148,14 @@ export function BidPage() {
     const id = window.setTimeout(() => setFlashId(null), 900);
     return () => window.clearTimeout(id);
   }, [flashKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Anti-sniping +2 min extension indicator (from SSE broadcast).
+  useEffect(() => {
+    if (!extendedKey) return;
+    setAntiSnipeExtended(true);
+    const id = window.setTimeout(() => setAntiSnipeExtended(false), 20_000);
+    return () => window.clearTimeout(id);
+  }, [extendedKey]);
 
   const eventStatus = live ? statusAt(live.event, now) : "scheduled";
   useEffect(() => {
@@ -277,14 +286,16 @@ export function BidPage() {
       const ccy = parseCurrency(live?.event.currency);
       setBusyId(it.id);
       try {
-        const res = await api<{ bidId?: string; undoSeconds?: number; outbid?: boolean }>(
+        const res = await api<{ bidId?: string; undoSeconds?: number; outbid?: boolean; extended?: boolean; endsAt?: string }>(
           `/api/events/${code}/bids`,
           { method: "POST", body: JSON.stringify({ itemId: it.id, amount }) },
           token,
         );
         if (res.outbid) setOutbid(it.id);
-        const bought = it.buyNow != null && amount >= it.buyNow;
-        const text = bought ? t("bid.boughtNow", { title: it.title }) : t("bid.placedShort", { amount: formatAmount(amount, ccy), title: it.title });
+        if (res.extended) setAntiSnipeExtended(true);
+        const text = res.extended
+          ? t("bid.extendedToast")
+          : t("bid.placedShort", { amount: formatAmount(amount, ccy), title: it.title });
         // Accidental-tap protection without an extra confirm step: a few seconds to take it back.
         const bidId = res.bidId;
         setToast(
@@ -303,8 +314,7 @@ export function BidPage() {
         await loadMe().catch(() => undefined);
       } catch (err) {
         const body = (err as BidError).body;
-        if (body?.sold) say(t("bid.sold"));
-        else if (body?.outbid && body.minNext != null) {
+        if (body?.outbid && body.minNext != null) {
           const text = t("bid.tooLow", { amount: formatAmount(Number(body.minNext), ccy) });
           setNotice({ id: it.id, text });
           setChosen((c) => ({ ...c, [it.id]: Number(body.minNext) }));
@@ -396,6 +406,7 @@ export function BidPage() {
         now={now}
         timezone={live.event.timezone}
         closedEarly={live.event.closedEarly}
+        extendedNotice={antiSnipeExtended}
         menu={
           me?.guest ? (
             <GuestMenu
@@ -655,6 +666,7 @@ export function BidPage() {
                 highlight={flashId === it.id}
                 notice={notice?.id === it.id ? notice.text : null}
                 leadAgo={ago}
+                now={now}
                 remainingMs={remaining}
                 totalMs={Math.max(1, Date.parse(live.event.endsAt) - Date.parse(live.event.startsAt))}
                 watching={watched.includes(it.id)}
@@ -667,7 +679,20 @@ export function BidPage() {
                 }}
                 onOpenHistory={() => {
                   setHistoryFor(it.id);
-                  setHistory(null);
+                  setHistory(
+                    it.bidHistory && it.bidHistory.length > 0
+                      ? {
+                          bids: it.bidHistory.map((h, idx) => ({
+                            rank: idx + 1,
+                            amount: h.amount,
+                            name: h.bidderName,
+                            mine: false,
+                            createdAt: h.createdAt,
+                          })),
+                          soClose: null,
+                        }
+                      : null,
+                  );
                   api<{ bids: HistoryBid[]; soClose: { amount: number } | null }>(
                     `/api/events/${code}/items/${it.id}/bids`,
                     {},
@@ -740,7 +765,7 @@ export function BidPage() {
 
       {eventStatus !== "closed" && !showNudge && <InstallHint hasBid={hasBid} suppressed={outbidVisible || toast != null} />}
       {category === "auction" && eventStatus === "open" && !historyFor && !maxFor && (() => {
-        const openItems = live.items.filter((it) => !it.closed && !it.soldViaBuyNow);
+        const openItems = live.items.filter((it) => !it.closed);
         const lot = openItems.find((it) => it.id === liveLot) ?? openItems[0];
         if (!lot) return null;
         return (

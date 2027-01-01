@@ -1,7 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool } from "./db.js";
-import { auctionStatus, money } from "./auction.js";
+import {
+  ANTI_SNIPING_EXTENSION_SECONDS,
+  BUY_NOW_DISABLED_ERROR,
+  auctionStatus,
+  money,
+  publicBidderName,
+  shouldTriggerAntiSniping,
+} from "./auction.js";
 import { publish, subscribe } from "./sse.js";
 import { contentTypeFor, readDataFile, saveUpload } from "./storage.js";
 import {
@@ -138,7 +145,7 @@ export function registerRestRoutes(
     const description = fields.description || "";
     const startingBid = Number(fields.startingBid);
     const minIncrement = Number(fields.minIncrement);
-    const buyNow = fields.buyNow?.trim() ? Number(fields.buyNow) : null;
+    const buyNowRaw = fields.buyNow?.trim() ?? "";
     const kind = (fields.kind || "voucher").trim().toLowerCase();
     const retailValue = fields.retailValue?.trim() ? Number(fields.retailValue) : null;
     const notes = (fields.notes || "").slice(0, 2000);
@@ -158,9 +165,8 @@ export function registerRestRoutes(
     if (kind !== "voucher" && kind !== "physical") {
       return reply.code(400).send({ error: "kind must be voucher or physical" });
     }
-    // buyNow == startingBid is a fixed-price lot: guests only see "Buy now".
-    if (buyNow != null && !(buyNow >= startingBid)) {
-      return reply.code(400).send({ error: "buyNow must be at least startingBid" });
+    if (buyNowRaw !== "") {
+      return reply.code(400).send({ error: BUY_NOW_DISABLED_ERROR });
     }
     if (retailValue != null && !(retailValue >= 0)) {
       return reply.code(400).send({ error: "retailValue must be a positive number" });
@@ -191,7 +197,7 @@ export function registerRestRoutes(
       `INSERT INTO items
         (event_id, title, description, photo_url, starting_bid, min_increment, buy_now, sort_order, kind, sponsor_id, retail_value, notes)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-      [event.id, title, description, null, startingBid, minIncrement, buyNow, sortRes.rows[0].n, kind, sponsorId, retailValue, notes],
+      [event.id, title, description, null, startingBid, minIncrement, null, sortRes.rows[0].n, kind, sponsorId, retailValue, notes],
     );
     const itemId = ins.rows[0].id as string;
     const voucherPath = pdf ? await saveUpload("vouchers", pdf.filename, pdf.buffer, itemId) : null;
@@ -555,6 +561,11 @@ export function registerRestRoutes(
     }
   });
 
+  /** Buy-now / fixed-price purchases are disabled for Typ A classic auctions. */
+  app.post("/api/events/:code/items/:itemId/buy-now", async (_req, reply) => {
+    return reply.code(410).send({ error: BUY_NOW_DISABLED_ERROR });
+  });
+
   const bidSchema = z.object({
     itemId: z.string().uuid(),
     amount: z.number().positive(),
@@ -579,9 +590,14 @@ export function registerRestRoutes(
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      // Share-lock the event row: "close now" / reschedule take FOR UPDATE, so no bid lands after a close.
-      const evNow = await client.query("SELECT starts_at, ends_at FROM events WHERE id = $1 FOR SHARE", [event.id]);
-      const statusNow = auctionStatus(evNow.rows[0].starts_at, evNow.rows[0].ends_at);
+      // Lock the event row FOR UPDATE so anti-sniping extension and close checks are strictly atomic.
+      const evNow = await client.query(
+        "SELECT starts_at, ends_at, now() AS db_now FROM events WHERE id = $1 FOR UPDATE",
+        [event.id],
+      );
+      const evRow = evNow.rows[0];
+      const dbNow = new Date(evRow.db_now);
+      const statusNow = auctionStatus(evRow.starts_at, evRow.ends_at, dbNow);
       if (statusNow !== "open") {
         await client.query("ROLLBACK");
         return reply.code(400).send({
@@ -611,22 +627,12 @@ export function registerRestRoutes(
       );
       const currentHigh = money(highRes.rows[0].high);
       const bidCount = bidCountRes.rows[0].c as number;
-      const requested = money(parsed.data.amount);
-      const buyNow = item.buy_now == null ? null : money(item.buy_now);
-      // Once a bid reaches the buy-now price the item is sold and takes no more bids.
-      if (buyNow != null && bidCount > 0 && currentHigh >= buyNow) {
-        await client.query("ROLLBACK");
-        return reply.code(409).send({ error: "Item already sold (buy now)", currentHigh, sold: true });
-      }
+      const amount = money(parsed.data.amount);
       const minNext =
         bidCount === 0
           ? money(item.starting_bid)
           : money(currentHigh + Number(item.min_increment));
-      // Buy-now is only reachable while the high bid is below it (checked above), so it can
-      // never record less than the current high. Anything at or above buy-now is recorded at buy-now.
-      const isBuyNow = buyNow != null && requested >= buyNow;
-      const amount = isBuyNow ? buyNow! : requested;
-      if (!isBuyNow && amount < minNext) {
+      if (amount < minNext) {
         await client.query("ROLLBACK");
         return reply.code(400).send({ error: "Bid too low", currentHigh, minNext, outbid: true });
       }
@@ -634,28 +640,48 @@ export function registerRestRoutes(
         "INSERT INTO bids (item_id, guest_id, amount, source) VALUES ($1,$2,$3,'manual') RETURNING *",
         [item.id, guest.id, amount],
       );
-      const resolved = await applyProxyBids(client, item);
+      const resolved = await applyProxyBids(client, { ...item, buy_now: null });
       const highNow = await client.query("SELECT COALESCE(MAX(amount), 0) AS high FROM bids WHERE item_id = $1", [item.id]);
       const currentHighNow = money(highNow.rows[0].high);
+      let extended = false;
+      let effectiveEndsAt = new Date(evRow.ends_at);
+      if (shouldTriggerAntiSniping(evRow.ends_at, dbNow)) {
+        const extRes = await client.query(
+          "UPDATE events SET ends_at = GREATEST(ends_at, now()) + make_interval(secs => $2) WHERE id = $1 RETURNING ends_at",
+          [event.id, ANTI_SNIPING_EXTENSION_SECONDS],
+        );
+        effectiveEndsAt = new Date(extRes.rows[0].ends_at);
+        extended = true;
+      }
       await client.query("COMMIT");
+      const bidderName = publicBidderName({
+        name: guest.name,
+        displayName: guest.display_name,
+        guestNo: guest.guest_no,
+      });
       const live = await buildLivePayload(event.id, event.code);
       publish(event.code, "update", live);
       publish(event.code, "bid", {
         amount: currentHighNow,
         itemId: item.id,
         itemTitle: item.title,
-        guestName: guest.name,
+        guestName: bidderName,
         createdAt: new Date(ins.rows[0].created_at).toISOString(),
+        extended,
+        endsAt: effectiveEndsAt.toISOString(),
+        extensionSeconds: extended ? ANTI_SNIPING_EXTENSION_SECONDS : 0,
       });
       return {
         ok: true,
         bidId: ins.rows[0].id as string,
         amount,
         currentHigh: currentHighNow,
-        buyNow: isBuyNow,
+        buyNow: false,
         outbid: resolved.leaderGuestId !== guest.id,
+        extended,
+        endsAt: effectiveEndsAt.toISOString(),
         live,
-        undoSeconds: isBuyNow ? BUY_NOW_UNDO_SECONDS : BID_UNDO_SECONDS,
+        undoSeconds: BID_UNDO_SECONDS,
       };
     } catch (e) {
       await client.query("ROLLBACK");
@@ -680,8 +706,13 @@ export function registerRestRoutes(
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      const evNow = await client.query("SELECT starts_at, ends_at FROM events WHERE id = $1 FOR SHARE", [event.id]);
-      if (auctionStatus(evNow.rows[0].starts_at, evNow.rows[0].ends_at) !== "open") {
+      const evNow = await client.query(
+        "SELECT starts_at, ends_at, now() AS db_now FROM events WHERE id = $1 FOR UPDATE",
+        [event.id],
+      );
+      const evRow = evNow.rows[0];
+      const dbNow = new Date(evRow.db_now);
+      if (auctionStatus(evRow.starts_at, evRow.ends_at, dbNow) !== "open") {
         await client.query("ROLLBACK");
         return reply.code(400).send({ error: "Auction is closed" });
       }
@@ -705,18 +736,12 @@ export function registerRestRoutes(
       const bidCount = highRes.rows[0].c as number;
       const currentHigh = money(highRes.rows[0].high);
       const minNext = bidCount === 0 ? money(item.starting_bid) : money(currentHigh + Number(item.min_increment));
-      const buyNow = item.buy_now == null ? null : money(item.buy_now);
-      if (buyNow != null && bidCount > 0 && currentHigh >= buyNow) {
-        await client.query("ROLLBACK");
-        return reply.code(409).send({ error: "Item already sold (buy now)", sold: true });
-      }
       const leader = await client.query(
         "SELECT guest_id FROM bids WHERE item_id = $1 ORDER BY amount DESC, created_at ASC LIMIT 1",
         [item.id],
       );
       const leading = leader.rows[0]?.guest_id === guest.id;
-      let maxAmount = money(parsed.data.amount);
-      if (buyNow != null && maxAmount > buyNow) maxAmount = buyNow;
+      const maxAmount = money(parsed.data.amount);
       const floor = leading ? currentHigh : minNext;
       if (maxAmount + 0.001 < floor) {
         await client.query("ROLLBACK");
@@ -732,14 +757,44 @@ export function registerRestRoutes(
                updated_at = now()`,
         [item.id, guest.id, maxAmount],
       );
-      const resolved = await applyProxyBids(client, item);
+      const resolved = await applyProxyBids(client, { ...item, buy_now: null });
+      const highNow = await client.query("SELECT COALESCE(MAX(amount), 0) AS high FROM bids WHERE item_id = $1", [item.id]);
+      const currentHighNow = money(highNow.rows[0].high);
+      let extended = false;
+      let effectiveEndsAt = new Date(evRow.ends_at);
+      if (resolved.bidsInserted > 0 && shouldTriggerAntiSniping(evRow.ends_at, dbNow)) {
+        const extRes = await client.query(
+          "UPDATE events SET ends_at = GREATEST(ends_at, now()) + make_interval(secs => $2) WHERE id = $1 RETURNING ends_at",
+          [event.id, ANTI_SNIPING_EXTENSION_SECONDS],
+        );
+        effectiveEndsAt = new Date(extRes.rows[0].ends_at);
+        extended = true;
+      }
       await client.query("COMMIT");
       const live = await buildLivePayload(event.id, event.code);
       publish(event.code, "update", live);
+      if (extended) {
+        publish(event.code, "bid", {
+          amount: currentHighNow,
+          itemId: item.id,
+          itemTitle: item.title,
+          guestName: publicBidderName({
+            name: guest.name,
+            displayName: guest.display_name,
+            guestNo: guest.guest_no,
+          }),
+          createdAt: new Date().toISOString(),
+          extended: true,
+          endsAt: effectiveEndsAt.toISOString(),
+          extensionSeconds: ANTI_SNIPING_EXTENSION_SECONDS,
+        });
+      }
       return {
         ok: true,
         amount: maxAmount,
         outbid: resolved.leaderGuestId !== guest.id,
+        extended,
+        endsAt: effectiveEndsAt.toISOString(),
         live,
       };
     } catch (e) {
@@ -778,7 +833,7 @@ export function registerRestRoutes(
     );
     if (!item.rows[0]) return reply.code(404).send({ error: "Item not found" });
     const rows = await pool.query(
-      `SELECT b.amount, b.created_at, b.guest_id, g.name
+      `SELECT b.id, b.amount, b.created_at, b.guest_id, g.name, g.display_name, g.guest_no
        FROM bids b JOIN guests g ON g.id = b.guest_id
        WHERE b.item_id = $1
        ORDER BY b.amount DESC, b.created_at ASC`,
@@ -791,13 +846,22 @@ export function registerRestRoutes(
     }));
     const offer = soCloseOffer({ bids: snaps, guestId: guest.id, increment: money(item.rows[0].min_increment) });
     return {
-      bids: rows.rows.map((r, i) => ({
-        rank: i + 1,
-        amount: money(r.amount),
-        name: r.name as string,
-        mine: r.guest_id === guest.id,
-        createdAt: new Date(r.created_at).toISOString(),
-      })),
+      bids: rows.rows.map((r, i) => {
+        const bidderName = publicBidderName({
+          name: r.name as string | null,
+          displayName: r.display_name as string | null,
+          guestNo: r.guest_no as number | null,
+        });
+        return {
+          id: r.id as string,
+          rank: i + 1,
+          amount: money(r.amount),
+          name: bidderName,
+          bidderName,
+          mine: r.guest_id === guest.id,
+          createdAt: new Date(r.created_at).toISOString(),
+        };
+      }),
       soClose: offer,
     };
   });

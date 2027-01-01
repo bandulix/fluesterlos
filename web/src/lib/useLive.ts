@@ -8,6 +8,17 @@ export type BidFlash = {
   itemTitle: string;
   guestName: string;
   createdAt: string;
+  extended?: boolean;
+  endsAt?: string;
+  extensionSeconds?: number;
+};
+
+export type AntiSnipeNotice = {
+  endsAt: string;
+  extensionSeconds: number;
+  itemId: string;
+  itemTitle: string;
+  createdAt: string;
 };
 
 export type PledgeFlash = {
@@ -49,6 +60,8 @@ export function useLive(code: string | undefined) {
   const [pledgeKey, setPledgeKey] = useState(0);
   const [lastProjectPledge, setLastProjectPledge] = useState<ProjectPledgeFlash | null>(null);
   const [projectPledgeKey, setProjectPledgeKey] = useState(0);
+  const [lastExtension, setLastExtension] = useState<AntiSnipeNotice | null>(null);
+  const [extendedKey, setExtendedKey] = useState(0);
   // Server clock minus device clock, refreshed with every update (countdowns use server time).
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
 
@@ -72,6 +85,19 @@ export function useLive(code: string | undefined) {
           const bid = JSON.parse((ev as MessageEvent).data) as BidFlash;
           setLastBid(bid);
           setFlashKey((k) => k + 1);
+          if (bid.extended && bid.endsAt) {
+            setLastExtension({
+              endsAt: bid.endsAt,
+              extensionSeconds: bid.extensionSeconds ?? 120,
+              itemId: bid.itemId,
+              itemTitle: bid.itemTitle,
+              createdAt: bid.createdAt,
+            });
+            setExtendedKey((k) => k + 1);
+            setLive((cur) =>
+              cur ? { ...cur, event: { ...cur.event, endsAt: bid.endsAt! } } : cur,
+            );
+          }
         } catch { /* ignore */ }
       });
       es.addEventListener("pledge", (ev) => {
@@ -109,6 +135,8 @@ export function useLive(code: string | undefined) {
     pledgeKey,
     lastProjectPledge,
     projectPledgeKey,
+    lastExtension,
+    extendedKey,
     clockOffsetMs,
   };
 }

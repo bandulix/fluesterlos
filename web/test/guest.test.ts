@@ -68,22 +68,22 @@ describe("bid amounts", () => {
     expect(minNextBid(item())).toBe(1000);
     expect(minNextBid(item({ bidCount: 2, highBid: 1500 }))).toBe(1600);
   });
-  it("stepper moves by the increment, never below the minimum or above buy-now", () => {
+  it("stepper moves by the increment, never below the minimum, with no buy-now cap", () => {
     const it = item({ bidCount: 1, highBid: 1000, buyNow: 1400 });
     expect(effectiveAmount(undefined, it)).toBe(1100);
     expect(stepAmount(1100, 1, it)).toBe(1200);
     expect(stepAmount(1100, -1, it)).toBe(1100);
     expect(stepAmount(1300, 1, it)).toBe(1400);
-    expect(stepAmount(1400, 1, it)).toBe(1400);
+    expect(stepAmount(1400, 1, it)).toBe(1500);
     expect(canStepDown(1100, it)).toBe(false);
-    expect(canStepUp(1400, it)).toBe(false);
+    expect(canStepUp(1400, it)).toBe(true);
     expect(canStepUp(1300, it)).toBe(true);
   });
   it("a chosen amount below a newer minimum snaps up", () => {
     expect(effectiveAmount(1200, item({ bidCount: 3, highBid: 1500 }))).toBe(1600);
   });
-  it("offers only buy-now when the next bid would reach it", () => {
-    expect(onlyBuyNow(item({ bidCount: 1, highBid: 1350, buyNow: 1400 }))).toBe(true);
+  it("buy-now is disabled for classic auctions", () => {
+    expect(onlyBuyNow(item({ bidCount: 1, highBid: 1350, buyNow: 1400 }))).toBe(false);
     expect(onlyBuyNow(item({ bidCount: 1, highBid: 1000, buyNow: 1400 }))).toBe(false);
   });
   it("formats guest amounts compactly", () => {

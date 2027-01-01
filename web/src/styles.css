@@ -2093,6 +2093,21 @@ label.file-btn input[type="file"] {
   font-variant-numeric: tabular-nums;
 }
 .milestone-celebrate.is-still { animation: none; }
+.auction-clock-extended {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #f7a410) 22%, #1d1914);
+  border: 1.5px solid var(--accent, #f7a410);
+  color: var(--accent, #f7a410);
+  font-size: clamp(0.85rem, 1.5vh, 1.15rem);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
 @media (prefers-reduced-motion: reduce) {
   .school-mission-bar,
   .school-mission-fill,

@@ -43,7 +43,7 @@ export const SCHOOL_PROJECT = {
 };
 
 /**
- * Final sale prices only: a closed lot, a buy-now sale, or any bid once the auction has ended.
+ * Final sale prices only: a closed lot or any bid once the auction has ended.
  * Leading bids on a lot that is still open are not a Zuschlag and do not count.
  */
 export async function awardedAuctionTotal(eventId: string): Promise<{ amount: number; lotCount: number }> {
@@ -59,10 +59,6 @@ export async function awardedAuctionTotal(eventId: string): Promise<{ amount: nu
            i.closed_at IS NOT NULL
            OR e.closed_early_at IS NOT NULL
            OR e.ends_at <= now()
-           OR (
-             i.buy_now IS NOT NULL
-             AND EXISTS (SELECT 1 FROM bids bx WHERE bx.item_id = i.id AND bx.amount >= i.buy_now)
-           )
          )
        GROUP BY i.id
      ) awarded`,

@@ -27,7 +27,6 @@ export function HostItemForm(props: {
   const [kind, setKind] = useState<ItemKind>(item?.kind ?? "voucher");
   const [startingBid, setStartingBid] = useState(String(item?.startingBid ?? 10));
   const [minIncrement, setMinIncrement] = useState(String(item?.minIncrement ?? 5));
-  const [buyNow, setBuyNow] = useState(item?.buyNow != null ? String(item.buyNow) : "");
   const [retailValue, setRetailValue] = useState(item?.retailValue != null ? String(item.retailValue) : "");
   const [notes, setNotes] = useState(props.notes ?? "");
   const notesTouched = useRef(false);
@@ -60,7 +59,6 @@ export function HostItemForm(props: {
       if (!pricingLocked) {
         form.append("startingBid", String(Number(startingBid)));
         form.append("minIncrement", String(Number(minIncrement)));
-        form.append("buyNow", buyNow.trim() ? String(Number(buyNow)) : "");
         form.append("kind", kind);
       }
       form.append("retailValue", retailValue.trim() ? String(Number(retailValue)) : "");
@@ -120,7 +118,6 @@ export function HostItemForm(props: {
       <div className="row">
         <label>Starting <input type="number" step="0.01" min="0.01" value={startingBid} disabled={Boolean(pricingLocked)} onChange={(e) => setStartingBid(e.target.value)} required /></label>
         <label>Min + <input type="number" step="0.01" min="0.01" value={minIncrement} disabled={Boolean(pricingLocked)} onChange={(e) => setMinIncrement(e.target.value)} required /></label>
-        <label>Buy now <input type="number" step="0.01" value={buyNow} disabled={Boolean(pricingLocked)} onChange={(e) => setBuyNow(e.target.value)} placeholder="Optional" /></label>
         <label>Retail value <input type="number" step="0.01" min="0" value={retailValue} onChange={(e) => setRetailValue(e.target.value)} placeholder="Optional" /></label>
       </div>
       <label>
