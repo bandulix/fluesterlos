@@ -1832,3 +1832,274 @@ label.file-btn input[type="file"] {
   border-radius: 8px;
   background: #ffffff;
 }
+
+/* —— Big Screen: Persistent School Building Mission Bar, Action QR, Live Callouts & Milestones —— */
+.school-mission-bar {
+  flex: none;
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.55rem 0.95rem 0.65rem;
+  border-radius: 16px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent, #f7a410) 14%, var(--panel, #1e1e1e)), color-mix(in srgb, var(--brand-red, #d72228) 10%, var(--panel, #1e1e1e)));
+  border: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28);
+}
+.school-mission-bar.is-pulse {
+  animation: school-mission-glow 1.4s ease-out;
+}
+@keyframes school-mission-glow {
+  0% { box-shadow: 0 0 0 0 rgba(247, 164, 16, 0.7), 0 0 28px rgba(247, 164, 16, 0.55); }
+  100% { box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28); }
+}
+.school-mission-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.school-mission-id {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.school-mission-icon { font-size: 1.25rem; line-height: 1; }
+.school-mission-title {
+  font-size: clamp(1.05rem, 2.1vh, 1.45rem);
+  font-weight: 800;
+  color: var(--text-strong, #fff);
+  letter-spacing: 0.02em;
+}
+.school-mission-kicker {
+  font-size: clamp(0.85rem, 1.6vh, 1.05rem);
+  font-weight: 700;
+  color: var(--accent, #f7a410);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.school-mission-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.school-mission-pct {
+  padding: 0.1rem 0.65rem;
+  border-radius: 999px;
+  background: var(--accent, #f7a410);
+  color: var(--ink, #141414);
+  font-family: var(--font-display, inherit);
+  font-size: clamp(1.1rem, 2.2vh, 1.55rem);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.school-mission-bar.is-complete .school-mission-pct {
+  background: #22c55e;
+  color: #052e16;
+}
+.school-mission-figures {
+  font-size: clamp(0.95rem, 1.8vh, 1.25rem);
+  color: var(--muted, #cbd5e1);
+  font-variant-numeric: tabular-nums;
+}
+.school-mission-figures strong {
+  color: var(--text-strong, #fff);
+  font-weight: 800;
+}
+.school-mission-togo {
+  font-style: normal;
+  color: var(--accent, #f7a410);
+  font-weight: 700;
+}
+.school-mission-track {
+  position: relative;
+  height: clamp(12px, 1.5vh, 18px);
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 35%, transparent);
+}
+.school-mission-fill {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--brand-red, #d72228), var(--accent, #f7a410) 65%, #ffce00);
+  transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+.school-mission-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.38) 50%, transparent 75%);
+  transform: translateX(-100%);
+  animation: school-bar-sheen 3.2s ease-in-out infinite;
+}
+@keyframes school-bar-sheen {
+  0%, 40% { transform: translateX(-100%); }
+  100% { transform: translateX(120%); }
+}
+.school-mission-track > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(20, 20, 20, 0.65);
+  pointer-events: none;
+}
+.school-mission-bar.is-still .school-mission-fill,
+.engager.reduce-motion .school-mission-fill {
+  transition: none;
+}
+.school-mission-bar.is-still .school-mission-fill::after,
+.school-mission-bar.is-still,
+.engager.reduce-motion .school-mission-fill::after,
+.engager.reduce-motion .school-mission-bar {
+  animation: none !important;
+}
+
+/* Action-oriented Join QR panel */
+.engager .join-qr {
+  border: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--brand-red, #d72228) 12%, var(--panel, #1e1e1e)), var(--panel, #1e1e1e));
+}
+.engager .join-qr-title {
+  margin: 0;
+  max-width: 240px;
+  line-height: 1.15;
+}
+.engager .join-qr-sub {
+  margin: 0.15rem 0 0.45rem;
+  font-size: clamp(0.85rem, 1.65vh, 1.05rem);
+  font-weight: 700;
+  color: var(--accent, #f7a410);
+  letter-spacing: 0.03em;
+}
+.engager .join-qr-code {
+  border: 2px solid var(--accent, #f7a410);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+.engager .join-qr-url {
+  margin: 0.45rem 0 0;
+  padding: 0.2rem 0.7rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #f7a410) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 45%, transparent);
+  font-size: clamp(0.82rem, 1.55vh, 1rem);
+  color: var(--text-strong, #fff);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+/* Live activity celebration callout */
+.engager-callout {
+  position: fixed;
+  left: 50%;
+  bottom: clamp(1.25rem, 3.2vh, 2.5rem);
+  transform: translateX(-50%);
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  max-width: min(92vw, 960px);
+  padding: 0.75rem 1.35rem;
+  border-radius: 999px;
+  background: rgba(20, 20, 20, 0.95);
+  border: 2px solid var(--accent, #f7a410);
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.65), 0 0 28px rgba(247, 164, 16, 0.35);
+  color: #fff;
+  font-size: clamp(1.1rem, 2.3vh, 1.65rem);
+  font-weight: 700;
+  animation: callout-pop 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.engager-callout.is-gewerk {
+  border-color: #ffce00;
+  background: linear-gradient(135deg, rgba(20, 20, 20, 0.96), rgba(120, 22, 24, 0.95));
+}
+.engager-callout.is-funded {
+  border-color: #22c55e;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.65), 0 0 32px rgba(34, 197, 94, 0.45);
+}
+.engager-callout-icon { font-size: 1.4em; line-height: 1; flex: none; }
+.engager-callout-text { min-width: 0; line-height: 1.2; }
+.engager-callout-amount {
+  flex: none;
+  padding: 0.15rem 0.75rem;
+  border-radius: 999px;
+  background: var(--accent, #f7a410);
+  color: #141414;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.engager-callout.is-still { animation: none; }
+@keyframes callout-pop {
+  0% { opacity: 0; transform: translate(-50%, 24px) scale(0.94); }
+  100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+/* School building milestone celebration overlay (25% / 50% / 75% / 100%) */
+.milestone-celebrate {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+  background: rgba(10, 12, 18, 0.84);
+  animation: fund-in 0.35s ease-out;
+}
+.milestone-card {
+  position: relative;
+  z-index: 1;
+  max-width: min(92vw, 760px);
+  padding: clamp(1.5rem, 4vh, 3rem) clamp(2rem, 5vw, 4rem);
+  border-radius: 28px;
+  text-align: center;
+  background: linear-gradient(150deg, #1d1914 0%, #2a1214 100%);
+  border: 3px solid var(--accent, #f7a410);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.75), 0 0 60px rgba(247, 164, 16, 0.35);
+}
+.milestone-kicker {
+  margin: 0;
+  font-size: clamp(1.1rem, 2.4vh, 1.6rem);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--accent, #f7a410);
+}
+.milestone-pct {
+  margin: 0.35rem 0;
+  font-family: var(--font-display, inherit);
+  font-size: clamp(3rem, 9vh, 6rem);
+  line-height: 1.05;
+  color: #fff;
+}
+.milestone-sub {
+  margin: 0.25rem 0 0.75rem;
+  font-size: clamp(1.2rem, 2.8vh, 1.9rem);
+  font-weight: 700;
+  color: #f8fafc;
+}
+.milestone-figures {
+  margin: 0;
+  font-size: clamp(1.15rem, 2.4vh, 1.7rem);
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+.milestone-celebrate.is-still { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .school-mission-bar,
+  .school-mission-fill,
+  .school-mission-fill::after,
+  .engager-callout,
+  .milestone-celebrate {
+    animation: none !important;
+    transition: none !important;
+  }
+}

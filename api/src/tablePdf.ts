@@ -58,6 +58,15 @@ export type TablePdfGewerkCard = {
 
 export type TablePdfCard = TablePdfItemCard | TablePdfGewerkCard;
 
+export type SchoolPosterInput = {
+  eventTitle: string;
+  eventCode: string;
+  url: string;
+  projectTitle?: string | null;
+  targetAmount?: number | null;
+  currency?: Currency;
+};
+
 export function resolveBrandLogoPath(): string | null {
   const candidates = [
     process.env.BRAND_LOGO_PATH,
@@ -79,6 +88,11 @@ export function itemTableUrl(publicUrl: string, eventCode: string, itemId: strin
 export function gewerkTableUrl(publicUrl: string, eventCode: string, gewerkId: string): string {
   const base = publicUrl.replace(/\/+$/, "");
   return `${base}/e/${encodeURIComponent(eventCode)}/projects?gewerk=${encodeURIComponent(gewerkId)}`;
+}
+
+export function schoolPosterUrl(publicUrl: string, eventCode: string): string {
+  const base = publicUrl.replace(/\/+$/, "");
+  return `${base}/e/${encodeURIComponent(eventCode)}/projects`;
 }
 
 /** PDF-safe currency formatting (avoids WinAnsi missing-glyph boxes for Thai Baht symbol). */
@@ -394,6 +408,237 @@ export async function renderTableCardsPdf(
   return done;
 }
 
+/**
+ * Generates a striking single-page A4 "HELP BUILD THE NEW SCHOOL" poster / table-tent PDF
+ * in Thai.GER Supporters Bangkok branding with a large scannable QR code pointing to /e/<code>/projects.
+ */
+export async function renderSchoolPosterPdf(
+  poster: SchoolPosterInput,
+  opts: { logoPath?: string | null } = {},
+): Promise<Buffer> {
+  const logoPath = opts.logoPath !== undefined ? opts.logoPath : resolveBrandLogoPath();
+  const doc = new PDFDocument({
+    size: "A4",
+    margin: 0,
+    autoFirstPage: true,
+    info: {
+      Title: `${pdfText(poster.eventTitle)} — Help Build the New School`,
+      Author: "Thai.GER Supporters Bangkok · FlüsterLos",
+    },
+  });
+
+  const chunks: Buffer[] = [];
+  const done = new Promise<Buffer>((resolve, reject) => {
+    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+  });
+
+  const marginX = 42;
+  const contentWidth = A4_WIDTH - marginX * 2;
+
+  // Clean paper background + top Thai.GER tricolour stripe
+  doc.rect(0, 0, A4_WIDTH, A4_HEIGHT).fill(COLORS.white);
+  drawTricolourStripe(doc, 0, 10);
+
+  // Header: Thai.GER Supporters Bangkok lockup
+  if (logoPath) {
+    try {
+      doc.image(logoPath, marginX, 24, { fit: [148, 70], valign: "center" });
+    } catch {
+      // Skip logo if unreadable on disk
+    }
+  }
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(13)
+    .fillColor(COLORS.ink)
+    .text("THAI.GER SUPPORTERS BANGKOK", marginX + 160, 30, {
+      width: contentWidth - 160,
+      align: "right",
+    });
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(9.5)
+    .fillColor(COLORS.red)
+    .text("SCORING FOR CHARITY  ·  SINCE 2010", marginX + 160, 48, {
+      width: contentWidth - 160,
+      align: "right",
+    });
+  doc
+    .font("Helvetica")
+    .fontSize(10.5)
+    .fillColor(COLORS.muted)
+    .text(pdfText(poster.eventTitle), marginX + 160, 66, {
+      width: contentWidth - 160,
+      align: "right",
+      lineBreak: false,
+      ellipsis: true,
+    });
+
+  // High-impact hero banner
+  const heroY = 108;
+  const heroH = 128;
+  doc.roundedRect(marginX, heroY, contentWidth, heroH, 16).fill(COLORS.ink);
+  doc.rect(marginX, heroY + 14, 7, heroH - 28).fill(COLORS.gold);
+
+  // Gold kicker pill inside hero
+  const kickerText = "MERCY CENTRE  ·  ROMKLAO PRESCHOOL";
+  doc.font("Helvetica-Bold").fontSize(10.5);
+  const kickerW = Math.min(contentWidth - 48, doc.widthOfString(kickerText) + 28);
+  const kickerX = (A4_WIDTH - kickerW) / 2;
+  doc.roundedRect(kickerX, heroY + 16, kickerW, 22, 11).fill(COLORS.gold);
+  doc
+    .fillColor(COLORS.ink)
+    .text(kickerText, kickerX + 14, heroY + 22, { width: kickerW - 28, align: "center", lineBreak: false });
+
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(31)
+    .fillColor(COLORS.white)
+    .text("HELP BUILD THE NEW SCHOOL", marginX + 18, heroY + 48, {
+      width: contentWidth - 36,
+      align: "center",
+      lineBreak: false,
+    });
+
+  const subLine =
+    poster.targetAmount && poster.targetAmount > 0 && poster.currency
+      ? `Every bid & Gewerk pledge helps fund the new school (${pdfMoney(poster.targetAmount, poster.currency)} goal)`
+      : "Every auction bid & Gewerk pledge helps build the new school in Khlong Toey";
+  doc
+    .font("Helvetica")
+    .fontSize(11.5)
+    .fillColor("#F3EFE8")
+    .text(pdfText(subLine), marginX + 20, heroY + 90, {
+      width: contentWidth - 40,
+      align: "center",
+    });
+
+  // Large, crisp scannable QR code card
+  const qrBuffer = await QRCode.toBuffer(poster.url, {
+    type: "png",
+    width: 720,
+    margin: 2,
+    errorCorrectionLevel: "M",
+    color: { dark: COLORS.ink, light: COLORS.white },
+  });
+
+  const qrCardW = 286;
+  const qrCardH = 296;
+  const qrCardX = (A4_WIDTH - qrCardW) / 2;
+  const qrCardY = 254;
+
+  doc.roundedRect(qrCardX, qrCardY, qrCardW, qrCardH, 18).fill(COLORS.warmPaper);
+  doc.roundedRect(qrCardX, qrCardY, qrCardW, qrCardH, 18).lineWidth(2).strokeColor(COLORS.red).stroke();
+
+  const qrSize = 236;
+  doc.image(qrBuffer, qrCardX + (qrCardW - qrSize) / 2, qrCardY + 14, {
+    width: qrSize,
+    height: qrSize,
+  });
+
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(11.5)
+    .fillColor(COLORS.red)
+    .text("SCAN TO BID OR FUND A GEWERK", qrCardX + 12, qrCardY + 256, {
+      width: qrCardW - 24,
+      align: "center",
+      lineBreak: false,
+    });
+  doc
+    .font("Helvetica")
+    .fontSize(8.8)
+    .fillColor(COLORS.muted)
+    .text(poster.url, qrCardX + 12, qrCardY + 273, {
+      width: qrCardW - 24,
+      align: "center",
+      lineBreak: false,
+      ellipsis: true,
+    });
+
+  // Simple 1-2-3 Steps panel
+  const stepsY = 570;
+  const stepsH = 204;
+  doc.roundedRect(marginX, stepsY, contentWidth, stepsH, 14).fill(COLORS.warmPaper);
+  doc.roundedRect(marginX, stepsY, contentWidth, stepsH, 14).lineWidth(1).strokeColor(COLORS.border).stroke();
+
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(12)
+    .fillColor(COLORS.ink)
+    .text("HOW TO PARTICIPATE IN 10 SECONDS", marginX + 20, stepsY + 14, {
+      width: contentWidth - 40,
+      align: "center",
+    });
+
+  const steps: Array<{ num: string; title: string; detail: string; accent: string }> = [
+    {
+      num: "1",
+      title: "Scan -> Enter Name & Email",
+      detail: "Open your phone camera, scan the QR code, enter your name & email — instant access, no confirmation email.",
+      accent: COLORS.red,
+    },
+    {
+      num: "2",
+      title: "Bid on Vouchers or Fund a Gewerk",
+      detail: "Bid live on hotel vouchers & prizes or pledge any amount toward roof, classrooms, windows & furniture.",
+      accent: COLORS.gold,
+    },
+    {
+      num: "3",
+      title: "Pay Once via Thai QR",
+      detail: "Nothing is charged now. All auction wins & school building pledges combine into one PromptPay QR total.",
+      accent: COLORS.ink,
+    },
+  ];
+
+  steps.forEach((step, idx) => {
+    const rowY = stepsY + 42 + idx * 51;
+    const badgeX = marginX + 20;
+    doc.circle(badgeX + 14, rowY + 16, 14).fill(step.accent);
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(13)
+      .fillColor(step.accent === COLORS.gold ? COLORS.ink : COLORS.white)
+      .text(step.num, badgeX, rowY + 10, { width: 28, align: "center", lineBreak: false });
+
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(11.5)
+      .fillColor(COLORS.ink)
+      .text(step.title, badgeX + 40, rowY + 2, { width: contentWidth - 78, lineBreak: false });
+    doc
+      .font("Helvetica")
+      .fontSize(9.5)
+      .fillColor(COLORS.body)
+      .text(step.detail, badgeX + 40, rowY + 18, { width: contentWidth - 78, lineGap: 1.5 });
+  });
+
+  // Footer + bottom tricolour stripe
+  doc
+    .moveTo(marginX, 792)
+    .lineTo(A4_WIDTH - marginX, 792)
+    .lineWidth(0.75)
+    .strokeColor(COLORS.border)
+    .stroke();
+  doc
+    .font("Helvetica")
+    .fontSize(8.8)
+    .fillColor(COLORS.muted)
+    .text(
+      "Thai.GER Supporters Bangkok  ·  thaigersupporters.info  ·  Supporting Mercy Centre's Romklao Preschool in Khlong Toey",
+      marginX,
+      803,
+      { width: contentWidth, align: "center", lineBreak: false, ellipsis: true },
+    );
+  drawTricolourStripe(doc, A4_HEIGHT - 10, 10);
+
+  doc.end();
+  return done;
+}
+
 type EventRow = { id: string; code: string; title: string; currency?: string };
 
 const isUuid = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
@@ -416,7 +661,18 @@ export function registerTablePdfRoutes(
       reply.code(401).send({ error: "Unauthorized" });
       return null;
     }
-    const event = await getEventByCode(codeOf((req.params as { code: string }).code));
+    const raw = (req.params as { code: string }).code;
+    let event: EventRow | undefined;
+    if (isUuid(raw)) {
+      const { rows } = await pool.query<EventRow>(
+        "SELECT id, code, title, currency FROM events WHERE id = $1",
+        [raw],
+      );
+      event = rows[0];
+    }
+    if (!event) {
+      event = await getEventByCode(codeOf(raw));
+    }
     if (!event) {
       reply.code(404).send({ error: "Event not found" });
       return null;
@@ -549,5 +805,33 @@ export function registerTablePdfRoutes(
     if (!cards.length) return reply.code(404).send({ error: "No items or Gewerke to generate PDFs for" });
     const buf = await renderTableCardsPdf(cards, { title: `${event.title} — Table QR Cards` });
     return sendPdf(reply, buf, `table-cards-${event.code}.pdf`);
+  });
+
+  /** Printable "Help Build the New School" A4 Poster / Table Tent PDF (accepts event UUID or event code). */
+  app.get("/api/host/events/:code/school-poster.pdf", async (req, reply) => {
+    const event = await hostAndEvent(req, reply);
+    if (!event) return;
+    const currency = parseCurrency(event.currency);
+    const { rows } = await pool.query<{ title: string; target_total: string }>(
+      `SELECT p.title, COALESCE(SUM(g.target_amount), 0) AS target_total
+       FROM projects p
+       LEFT JOIN gewerke g ON g.project_id = p.id
+       WHERE p.event_id = $1
+       GROUP BY p.id, p.title, p.sort_order, p.created_at
+       ORDER BY p.sort_order, p.created_at
+       LIMIT 1`,
+      [event.id],
+    );
+    const primary = rows[0];
+    const targetAmount = primary ? money(primary.target_total) : null;
+    const buf = await renderSchoolPosterPdf({
+      eventTitle: event.title,
+      eventCode: event.code,
+      url: schoolPosterUrl(publicUrl, event.code),
+      projectTitle: primary?.title ?? null,
+      targetAmount: targetAmount && targetAmount > 0 ? targetAmount : null,
+      currency,
+    });
+    return sendPdf(reply, buf, `school-poster-${event.code}.pdf`);
   });
 }

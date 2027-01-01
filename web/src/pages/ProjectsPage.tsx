@@ -1,13 +1,13 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, assetUrl, clearGuestToken, getGuestToken, Gewerk, GuestMe, Project } from "../lib/api";
+import { api, assetUrl, clearGuestToken, getGuestToken, Gewerk, GuestMe, LivePayload, Project } from "../lib/api";
 import { joinPathWithDeepLink } from "../lib/joinLogic";
 import { SchoolBuilding } from "../guest/SchoolBuilding";
 import { formatAmount, parseCurrency } from "../lib/money";
 import { useLive } from "../lib/useLive";
 import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
-import { nextOpenTrade, pledgePresets } from "../lib/projectLogic";
+import { nextOpenTrade, quickPledgeChips, tradeProgress } from "../lib/projectLogic";
 import { GuestHeader } from "../guest/GuestHeader";
 import { GuestMenu } from "../guest/GuestMenu";
 import { BrandFooter } from "../components/BrandFooter";
@@ -27,6 +27,13 @@ export function ProjectsPage() {
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [celebration, setCelebration] = useState<{
+    amount: number;
+    gewerkTitle: string;
+    percent: number;
+    raised: number;
+    target: number;
+  } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [named, setNamed] = useState(false);
   const [publicName, setPublicName] = useState("");
@@ -87,7 +94,10 @@ export function ProjectsPage() {
   const ccy = parseCurrency(live.event.currency);
   const gewerk = project?.gewerke.find((g) => g.id === openId) ?? null;
   const next = project ? nextOpenTrade(project.gewerke) : null;
-  const presets = gewerk ? pledgePresets(gewerk.remaining) : [];
+  const chips = gewerk ? quickPledgeChips(gewerk.remaining, ccy) : [];
+  const parsedAmount = Number(String(amount).replace(/,/g, ""));
+  const hasValidAmount = amount.trim().length > 0 && Number.isFinite(parsedAmount) && parsedAmount > 0;
+  const isCompleteSelected = Boolean(gewerk && hasValidAmount && Math.abs(parsedAmount - gewerk.remaining) < 0.005);
 
   async function pledge(mode: "full" | "partial", raw?: number) {
     if (!gewerk) return;
@@ -95,7 +105,7 @@ export function ProjectsPage() {
     setFormError(null);
     setNote(null);
     try {
-      const res = await api<{ pledge: { amount: number; gewerkId?: string } }>(
+      const res = await api<{ pledge: { amount: number; gewerkId?: string }; live?: LivePayload }>(
         `/api/events/${code}/gewerke/${gewerk.id}/pledges`,
         {
           method: "POST",
@@ -110,8 +120,21 @@ export function ProjectsPage() {
         token,
       );
       setMine((prev) => ({ ...prev, [gewerk.id]: (prev[gewerk.id] ?? 0) + res.pledge.amount }));
+      const updatedProject = res.live?.projects?.[0];
+      const fallbackProgress = project
+        ? tradeProgress(project.target, project.raised + res.pledge.amount)
+        : null;
+      setCelebration({
+        amount: res.pledge.amount,
+        gewerkTitle: seedText(gewerk.copyKey, "title", gewerk.title),
+        percent: updatedProject?.percent ?? fallbackProgress?.percent ?? 0,
+        raised: updatedProject?.raised ?? fallbackProgress?.raised ?? res.pledge.amount,
+        target: updatedProject?.target ?? fallbackProgress?.target ?? res.pledge.amount,
+      });
       setNote(t("project.pledgeRecorded", { amount: formatAmount(res.pledge.amount, ccy) }));
       setAmount("");
+      setOpenId(null);
+      window.scrollTo?.({ top: 0, behavior: "smooth" });
     } catch (err) {
       setFormError((err as Error).message);
     } finally {
@@ -125,6 +148,10 @@ export function ProjectsPage() {
     if (!gewerk) return;
     if (!(n > 0) || n > gewerk.remaining + 0.001) {
       setFormError(t("project.tooMuch", { amount: formatAmount(gewerk.remaining, ccy) }));
+      return;
+    }
+    if (Math.abs(n - gewerk.remaining) < 0.005) {
+      void pledge("full");
       return;
     }
     void pledge("partial", n);
@@ -169,6 +196,45 @@ export function ProjectsPage() {
             <span className="g-offer-sub">{t("offers.schoolSub")}</span>
           </div>
         </nav>
+        {celebration && (
+          <div className="g-celebrate-banner" role="status" aria-live="polite">
+            <div className="g-celebrate-head">
+              <strong className="g-celebrate-title">
+                <span aria-hidden="true">🎉</span> {t("project.thankYouTitle")}
+              </strong>
+              <button
+                type="button"
+                className="g-celebrate-x"
+                aria-label={t("install.dismiss")}
+                onClick={() => setCelebration(null)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="g-celebrate-body">
+              {t("project.thankYouBody", {
+                amount: formatAmount(celebration.amount, ccy),
+                title: celebration.gewerkTitle,
+              })}
+            </p>
+            <div
+              className="g-progress g-celebrate-bar"
+              role="progressbar"
+              aria-valuenow={Math.round(project?.percent ?? celebration.percent)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <span style={{ width: `${Math.max(0, Math.min(100, project?.percent ?? celebration.percent))}%` }} />
+            </div>
+            <p className="g-celebrate-progress">
+              {t("project.buildingNow", {
+                percent: project?.percent ?? celebration.percent,
+                raised: formatAmount(project?.raised ?? celebration.raised, ccy),
+                target: formatAmount(project?.target ?? celebration.target, ccy),
+              })}
+            </p>
+          </div>
+        )}
         {live.event.status === "closed" && token && hasMyPledges && (
           <div className="g-result is-won">
             <div>
@@ -242,6 +308,31 @@ export function ProjectsPage() {
               <p className="g-funded">{t("project.fundedAlready")}</p>
             ) : (
               <>
+                {chips.length > 0 && (
+                  <div className="g-quick-pledge">
+                    <p className="g-quick-label">{t("project.quickAmounts")}</p>
+                    <div className="g-presets g-quick-chips" role="group" aria-label={t("project.quickAmounts")}>
+                      {chips.map((chip) => {
+                        const selected = hasValidAmount && Math.abs(parsedAmount - chip.amount) < 0.005;
+                        return (
+                          <button
+                            key={`${chip.kind}-${chip.amount}`}
+                            type="button"
+                            className={`g-quick-chip${chip.kind === "complete" ? " is-complete" : ""}${selected ? " is-on" : ""}`}
+                            onClick={() => {
+                              setFormError(null);
+                              setAmount(String(chip.amount));
+                            }}
+                          >
+                            {chip.kind === "complete"
+                              ? t("project.completeChip", { amount: formatAmount(chip.amount, ccy) })
+                              : formatAmount(chip.amount, ccy)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <label className="g-partial">
                   {t("project.partialLabel")}
                   <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={t("project.partial")} />
@@ -258,21 +349,20 @@ export function ProjectsPage() {
                   onShowAmount={setShowAmount}
                 />
                 <div className="g-sheet-actions">
-                  {presets.length > 0 && (
-                    <div className="g-presets" role="group" aria-label={t("project.presets")}>
-                      {presets.map((n) => (
-                        <button key={n} type="button" className={amount === String(n) ? "is-on" : ""} onClick={() => setAmount(String(n))}>
-                          {formatAmount(n, ccy)}
-                        </button>
-                      ))}
-                    </div>
+                  {hasValidAmount && !isCompleteSelected ? (
+                    <button type="submit" className="g-primary" disabled={busy}>
+                      {t("project.partialSave", { amount: formatAmount(parsedAmount, ccy) })}
+                    </button>
+                  ) : (
+                    <button type="button" className="g-primary" disabled={busy} onClick={() => void pledge("full")}>
+                      {t("project.takeoverCta", { amount: formatAmount(gewerk.remaining, ccy) })}
+                    </button>
                   )}
-                  <button type="button" className="g-primary" disabled={busy} onClick={() => void pledge("full")}>
-                    {t("project.takeoverCta", { amount: formatAmount(gewerk.remaining, ccy) })}
-                  </button>
-                  <button type="submit" className="g-secondary" disabled={busy || !amount.trim()}>
-                    {t("project.partialSave", { amount: amount.trim() ? formatAmount(Number(amount.replace(/,/g, "")) || 0, ccy) : "" })}
-                  </button>
+                  {hasValidAmount && !isCompleteSelected && (
+                    <button type="button" className="g-secondary" disabled={busy} onClick={() => void pledge("full")}>
+                      {t("project.takeoverCta", { amount: formatAmount(gewerk.remaining, ccy) })}
+                    </button>
+                  )}
                 </div>
               </>
             )}

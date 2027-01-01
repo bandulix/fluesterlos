@@ -498,6 +498,32 @@ export function BidPage() {
           />
         )}
 
+        {/* Compact clickable School Building progress strip inviting auction bidders to fund the building too */}
+        {live.projects?.[0] && (() => {
+          const sp = live.projects[0];
+          const spPct = Math.max(0, Math.min(100, sp.percent));
+          return (
+            <Link className="g-school-strip" to={`/e/${code}/projects`}>
+              <div className="g-school-strip-top">
+                <span className="g-school-strip-title">
+                  <span aria-hidden="true">🏫</span>{" "}
+                  <strong>{seedText(sp.copyKey, "title", sp.title)}</strong>
+                </span>
+                <span className="g-school-strip-pct">{spPct}%</span>
+              </div>
+              <div className="g-progress g-school-strip-bar" aria-hidden="true">
+                <span style={{ width: `${spPct}%` }} />
+              </div>
+              <div className="g-school-strip-foot">
+                <span className="g-school-strip-figures">
+                  {formatAmount(sp.raised, ccy)} / {formatAmount(sp.target, ccy)}
+                </span>
+                <span className="g-school-strip-cta">{t("bid.schoolStripCta")}</span>
+              </div>
+            </Link>
+          );
+        })()}
+
         {/* Two clear offer categories: Auction Lots & Vouchers vs School Building Gewerke */}
         <nav className="g-offer-grid" aria-label={t("offers.label")}>
           <button

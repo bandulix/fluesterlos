@@ -1154,3 +1154,225 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
 @media (prefers-reduced-motion: reduce) {
   .g-sheet-back, .g-sheet { animation: none; }
 }
+
+/* —— Guest School Building Mission Hook, Live Progress Strip, Quick-Pledge Chips & Celebration —— */
+.g-join-mission {
+  margin: 8px 0 10px;
+  font-size: 0.96rem;
+  line-height: 1.42;
+  color: var(--text-strong, #fff);
+  font-weight: 600;
+}
+.g-join-school {
+  margin: 10px 0 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  background: color-mix(in srgb, var(--accent, #f7a410) 11%, var(--card, #1e1e1e));
+  display: grid;
+  gap: 6px;
+}
+.g-join-school-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.g-join-school-title {
+  font-weight: 800;
+  color: var(--text-strong, #fff);
+  font-size: 0.95rem;
+}
+.g-join-school-pct {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent, #f7a410);
+  color: var(--ink, #141414);
+  font-size: 0.85rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.g-join-school-bar {
+  height: 10px;
+  margin: 0;
+}
+.g-join-school-bar > span {
+  background: linear-gradient(90deg, var(--brand-red, #d72228), var(--accent, #f7a410));
+  transition: width 0.6s ease;
+}
+.g-join-school-meta {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--muted, #cbd5e1);
+  font-variant-numeric: tabular-nums;
+}
+.g-join-school-meta strong { color: var(--text-strong, #fff); }
+
+/* Compact clickable School Building progress strip on BidPage */
+.g-school-strip {
+  display: grid;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  text-decoration: none;
+  color: inherit;
+  border: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent, #f7a410) 14%, var(--card, #1e1e1e)), color-mix(in srgb, var(--brand-red, #d72228) 9%, var(--card, #1e1e1e)));
+  transition: border-color 0.16s ease, transform 0.12s ease;
+}
+.g-school-strip:hover { border-color: var(--accent, #f7a410); }
+.g-school-strip:active { transform: scale(0.99); }
+.g-school-strip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.g-school-strip-title {
+  font-size: 0.94rem;
+  color: var(--text-strong, #fff);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.g-school-strip-pct {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent, #f7a410);
+  color: var(--ink, #141414);
+  font-size: 0.82rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.g-school-strip-bar {
+  height: 8px;
+  margin: 0;
+}
+.g-school-strip-bar > span {
+  background: linear-gradient(90deg, var(--brand-red, #d72228), var(--accent, #f7a410));
+}
+.g-school-strip-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+.g-school-strip-figures {
+  color: var(--muted, #cbd5e1);
+  font-variant-numeric: tabular-nums;
+}
+.g-school-strip-cta {
+  font-weight: 800;
+  color: var(--accent, #f7a410);
+  white-space: nowrap;
+}
+
+/* 1-tap quick-pledge chips in ProjectsPage */
+.g-quick-pledge {
+  margin-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+.g-quick-label {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent, #f7a410);
+}
+.g-quick-chips {
+  margin-top: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.g-quick-chip {
+  flex: 1 1 calc(50% - 8px);
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1.5px solid color-mix(in srgb, var(--accent, #f7a410) 55%, transparent);
+  background: var(--card-nested, #161e32);
+  color: var(--text-strong, #fff);
+  font: inherit;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.g-quick-chip.is-complete {
+  flex: 1 1 100%;
+  border-color: var(--brand-red, #d72228);
+  background: color-mix(in srgb, var(--brand-red, #d72228) 18%, var(--card-nested, #161e32));
+}
+.g-quick-chip.is-on {
+  background: var(--accent, #f7a410);
+  color: var(--ink, #141414);
+  border-color: var(--accent, #f7a410);
+}
+
+/* Celebratory thank-you banner on ProjectsPage */
+.g-celebrate-banner {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 2px solid var(--g-win, #34d399);
+  background: linear-gradient(135deg, rgba(52, 211, 153, 0.16), color-mix(in srgb, var(--accent, #f7a410) 14%, var(--card, #1e1e1e)));
+  animation: g-slide-in 0.25s ease-out;
+}
+.g-celebrate-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.g-celebrate-title {
+  font-size: 1.05rem;
+  line-height: 1.25;
+  color: var(--text-strong, #fff);
+}
+.g-celebrate-x {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted, #cbd5e1);
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.g-celebrate-body {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  color: var(--text, #e2e8f0);
+}
+.g-celebrate-bar {
+  height: 11px;
+  margin: 0;
+}
+.g-celebrate-bar > span {
+  background: linear-gradient(90deg, var(--g-win, #34d399), var(--accent, #f7a410));
+}
+.g-celebrate-progress {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .g-join-school-bar > span,
+  .g-school-strip,
+  .g-celebrate-banner {
+    animation: none !important;
+    transition: none !important;
+  }
+}

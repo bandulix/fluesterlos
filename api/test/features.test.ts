@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import ExcelJS from "exceljs";
+import Fastify from "fastify";
+import { pool } from "../src/db.js";
 import { resolveGuestJoinTarget, validateGuestJoinInput } from "../src/guestAuth.js";
 import { computeCombinedInvoiceTotals } from "../src/invoices.js";
 import { promptPayPayload } from "../src/promptpay.js";
@@ -8,8 +10,11 @@ import {
   gewerkTableUrl,
   itemTableUrl,
   pdfMoney,
+  registerTablePdfRoutes,
+  renderSchoolPosterPdf,
   renderTableCardsPdf,
   resolveBrandLogoPath,
+  schoolPosterUrl,
   type TablePdfCard,
 } from "../src/tablePdf.js";
 
@@ -285,5 +290,77 @@ describe("A4 table PDF generation with QR codes", () => {
     // Two A4 pages generated:
     const pageMatches = text.match(/\/Type \/Page\b/g) ?? [];
     expect(pageMatches.length).toBe(2);
+  });
+
+  it("generates a valid single-page A4 School Building Poster PDF (%PDF-) pointing to /e/<code>/projects", async () => {
+    const url = schoolPosterUrl("https://auction.thaigersupporters.info/", "gala26");
+    expect(url).toBe("https://auction.thaigersupporters.info/e/gala26/projects");
+
+    const buf = await renderSchoolPosterPdf({
+      eventTitle: "Thai.GER Charity Gala 2026",
+      eventCode: "gala26",
+      url,
+      projectTitle: "Schulgebäude",
+      targetAmount: 1_960_000,
+      currency: "THB",
+    });
+    expect(Buffer.isBuffer(buf)).toBe(true);
+    expect(buf.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+    expect(buf.subarray(buf.length - 32).toString("ascii")).toContain("%%EOF");
+    expect(buf.length).toBeGreaterThan(5000);
+    const pageMatches = buf.toString("latin1").match(/\/Type \/Page\b/g) ?? [];
+    expect(pageMatches.length).toBe(1);
+  });
+
+  it("serves GET /api/host/events/:id/school-poster.pdf with host auth for both event UUID and code", async () => {
+    const eventId = "33333333-3333-4333-8333-333333333333";
+    const eventRow = {
+      id: eventId,
+      code: "gala26",
+      title: "Thai.GER Charity Gala 2026",
+      currency: "THB",
+    };
+    const app = Fastify({ logger: false });
+    let authed = false;
+    registerTablePdfRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) => (code === "gala26" ? eventRow : undefined),
+      requireHost: async () => {
+        if (!authed) throw new Error("Unauthorized");
+        return { email: "host@example.org" };
+      },
+      publicUrl: "https://auction.thaigersupporters.info",
+    });
+    await app.ready();
+
+    const querySpy = vi.spyOn(pool, "query").mockImplementation((async (sql: string) => {
+      if (typeof sql === "string" && sql.includes("FROM events WHERE id = $1")) {
+        return { rows: [eventRow] };
+      }
+      return { rows: [{ title: "Schulgebäude", target_total: "1960000" }] };
+    }) as unknown as typeof pool.query);
+
+    try {
+      const unauth = await app.inject({
+        method: "GET",
+        url: `/api/host/events/${eventId}/school-poster.pdf`,
+      });
+      expect(unauth.statusCode).toBe(401);
+
+      authed = true;
+      for (const key of [eventId, "gala26"]) {
+        const res = await app.inject({
+          method: "GET",
+          url: `/api/host/events/${key}/school-poster.pdf`,
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers["content-type"]).toContain("application/pdf");
+        expect(res.headers["content-disposition"]).toContain("school-poster-gala26.pdf");
+        expect(res.rawPayload.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+      }
+    } finally {
+      querySpy.mockRestore();
+      await app.close();
+    }
   });
 });

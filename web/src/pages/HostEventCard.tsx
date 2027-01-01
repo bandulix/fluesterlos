@@ -323,8 +323,8 @@ export function HostEventCard(props: {
               <Link to={`/e/${code}/engager`}>Engager</Link>
               <Link to={`/e/${code}/invoice`}>Invoice</Link>
             </p>
-            {(live.items.length > 0 || (live.projects?.some((p) => p.gewerke.length > 0) ?? false)) && (
-              <p className="row">
+            <p className="row">
+              {(live.items.length > 0 || (live.projects?.some((p) => p.gewerke.length > 0) ?? false)) && (
                 <a
                   className="button"
                   href={`${API_BASE}/api/host/events/${code}/table-pdfs`}
@@ -333,18 +333,26 @@ export function HostEventCard(props: {
                 >
                   Download All A4 Table PDFs
                 </a>
-                {live.items.length > 0 && (
-                  <a
-                    className="button secondary"
-                    href={`${API_BASE}/api/host/events/${code}/items/table-pdfs`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    All Lots A4 PDF
-                  </a>
-                )}
-              </p>
-            )}
+              )}
+              <a
+                className="button"
+                href={`${API_BASE}/api/host/events/${code}/school-poster.pdf`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                School Building A4 Poster PDF
+              </a>
+              {live.items.length > 0 && (
+                <a
+                  className="button secondary"
+                  href={`${API_BASE}/api/host/events/${code}/items/table-pdfs`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  All Lots A4 PDF
+                </a>
+              )}
+            </p>
           </div>
         </div>
       )}

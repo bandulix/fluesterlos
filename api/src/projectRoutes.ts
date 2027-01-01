@@ -127,7 +127,44 @@ export function registerProjectRoutes(
         publicName: parsed.data.publicName,
         showAmount: parsed.data.showAmount,
       });
-      return { ok: true, pledge, live: await live(event) };
+      const payload = await live(event);
+      const projects = (
+        payload as {
+          projects?: Array<{
+            id: string;
+            title: string;
+            copyKey?: string | null;
+            percent: number;
+            raised: number;
+            target: number;
+            gewerke: Array<{
+              id: string;
+              title: string;
+              copyKey?: string | null;
+              funded: boolean;
+              percent: number;
+            }>;
+          }>;
+        }
+      ).projects ?? [];
+      const matchedProject = projects.find((p) => p.gewerke.some((g) => g.id === gewerkId));
+      const matchedGewerk = matchedProject?.gewerke.find((g) => g.id === gewerkId);
+      publish(event.code, "project_pledge", {
+        pledgeId: pledge.id,
+        gewerkId,
+        gewerkTitle: matchedGewerk?.title ?? "",
+        copyKey: matchedGewerk?.copyKey ?? null,
+        amount: pledge.amount,
+        anonymous: pledge.anonymous,
+        guestName: pledge.anonymous ? "" : pledge.publicName,
+        funded: Boolean(matchedGewerk?.funded),
+        gewerkPercent: matchedGewerk?.percent ?? 0,
+        projectPercent: matchedProject?.percent ?? 0,
+        projectRaised: matchedProject?.raised ?? 0,
+        projectTarget: matchedProject?.target ?? 0,
+        createdAt: new Date().toISOString(),
+      });
+      return { ok: true, pledge, live: payload };
     } catch (e) {
       const status = statusOf(e);
       if (status && status < 500) return reply.code(status).send({ error: (e as Error).message });

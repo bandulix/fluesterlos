@@ -6,6 +6,8 @@ import { formatPhoneInput } from "../lib/phoneInput";
 import { brand } from "../brand";
 import { BrandMark } from "../components/BrandMark";
 import { BrandFooter } from "../components/BrandFooter";
+import { formatAmount, parseCurrency } from "../lib/money";
+import { seedText } from "../lib/projectCopy";
 import { formatInZone } from "../lib/time";
 import { plural, t } from "../i18n";
 import { LangSwitch } from "../guest/LangSwitch";
@@ -104,6 +106,8 @@ export function JoinPage() {
   }
 
   const hero = event?.items.find((it) => it.photoUrl)?.photoUrl;
+  const project = event?.projects?.[0] ?? null;
+  const ccy = parseCurrency(event?.event.currency);
   const topBar = (
     <header className="g-join-topbar">
       <a
@@ -142,6 +146,36 @@ export function JoinPage() {
       <div className="g-join-card">
         <p className="g-kicker">{brand.name} · {t("join.kicker")}</p>
         <h1 className="g-join-title">{event?.event.title ?? "\u00a0"}</h1>
+        <p className="g-join-mission">{t("join.missionHook")}</p>
+        {project && (
+          <div
+            className="g-join-school"
+            role="region"
+            aria-label={t("join.schoolProgress", { percent: project.percent })}
+          >
+            <div className="g-join-school-top">
+              <span className="g-join-school-title">
+                <span aria-hidden="true">🏫</span>{" "}
+                {seedText(project.copyKey, "title", project.title)}
+              </span>
+              <strong className="g-join-school-pct">{project.percent}%</strong>
+            </div>
+            <div
+              className="g-progress g-join-school-bar"
+              role="progressbar"
+              aria-valuenow={Math.round(project.percent)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={t("join.schoolProgress", { percent: project.percent })}
+            >
+              <span style={{ width: `${Math.max(0, Math.min(100, project.percent))}%` }} />
+            </div>
+            <p className="g-join-school-meta">
+              <strong>{formatAmount(project.raised, ccy)}</strong> / {formatAmount(project.target, ccy)}
+              {project.remaining > 0 ? ` · ${t("project.remaining", { amount: formatAmount(project.remaining, ccy) })}` : ` · ${t("project.funded")}`}
+            </p>
+          </div>
+        )}
         {event && (
           <div className="g-meta">
             <span>{plural("join.oneItem", "join.items", event.items.length)}</span>

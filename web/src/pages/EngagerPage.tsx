@@ -5,9 +5,10 @@ import { formatAmount, parseCurrency } from "../lib/money";
 import { assetUrl } from "../lib/api";
 import { seedText } from "../lib/projectCopy";
 import { SchoolBuilding } from "../guest/SchoolBuilding";
-import type { Need, Sponsor } from "../lib/api";
+import type { Need, Project, Sponsor } from "../lib/api";
 import { useLive } from "../lib/useLive";
 import { bigScreenFrame, raisedSplit, recognitionMoves } from "../lib/pledgeLogic";
+import { crossedMilestone, type MilestonePercent } from "../lib/projectLogic";
 import { auctionClock, donationEndParts } from "../lib/auctionClock";
 import { DEFAULT_EVENT_TZ } from "../lib/time";
 import { AuctionClock } from "../components/AuctionClock";
@@ -384,9 +385,102 @@ function Finale(props: {
   );
 }
 
+/** Persistent School Building mission & live progress bar — always visible whenever a project exists. */
+function SchoolMissionBar({
+  project,
+  money,
+  screenLang,
+  reduceMotion,
+  pulse,
+}: {
+  project: Project;
+  money: (n: number) => string;
+  screenLang: ScreenLang;
+  reduceMotion: boolean;
+  pulse: boolean;
+}) {
+  const pct = Math.max(0, Math.min(100, project.percent));
+  return (
+    <section
+      className={`school-mission-bar${pulse ? " is-pulse" : ""}${reduceMotion ? " is-still" : ""}${project.funded ? " is-complete" : ""}`}
+      aria-label={translate(screenLang === "de" ? "de" : "en", "screen.project")}
+    >
+      <div className="school-mission-head">
+        <div className="school-mission-id">
+          <span className="school-mission-icon" aria-hidden="true">🏫</span>
+          <strong className="school-mission-title">
+            <Dual mode={screenLang} text={(lang) => seedText(project.copyKey, "title", project.title, lang)} />
+          </strong>
+          <span className="school-mission-kicker">
+            <Line mode={screenLang} k="screen.missionKicker" />
+          </span>
+        </div>
+        <div className="school-mission-stats">
+          <span className="school-mission-pct">{pct}%</span>
+          <span className="school-mission-figures">
+            <strong>{money(project.raised)}</strong> / {money(project.target)}
+            {project.remaining > 0 && (
+              <em className="school-mission-togo">
+                {" · "}
+                <Line mode={screenLang} k="screen.missionToGo" vars={{ amount: money(project.remaining) }} />
+              </em>
+            )}
+          </span>
+        </div>
+      </div>
+      <div
+        className="school-mission-track"
+        role="progressbar"
+        aria-valuenow={Math.round(pct)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={`${pct}%`}
+      >
+        <span className="school-mission-fill" style={{ width: `${pct}%` }} />
+        <i style={{ left: "25%" }} aria-hidden="true" />
+        <i style={{ left: "50%" }} aria-hidden="true" />
+        <i style={{ left: "75%" }} aria-hidden="true" />
+      </div>
+    </section>
+  );
+}
+
+type ActivityCallout = {
+  id: number;
+  kind: "bid" | "gewerk" | "pledge";
+  funded?: boolean;
+  amount: string;
+  renderText: (lang: "en" | "th" | "de") => string;
+};
+
+type MilestoneBanner = {
+  percent: MilestonePercent;
+  raised: number;
+  target: number;
+  title: string;
+  copyKey?: string | null;
+};
+
+const MILESTONE_KEY: Record<MilestonePercent, "screen.milestone25" | "screen.milestone50" | "screen.milestone75" | "screen.milestone100"> = {
+  25: "screen.milestone25",
+  50: "screen.milestone50",
+  75: "screen.milestone75",
+  100: "screen.milestone100",
+};
+
 export function EngagerPage() {
   const { code = "" } = useParams();
-  const { live, error, flashKey, lastBid, lastPledge, pledgeKey, clockOffsetMs } = useLive(code);
+  const {
+    live,
+    error,
+    flashKey,
+    lastBid,
+    lastPledge,
+    pledgeKey,
+    lastProjectPledge,
+    projectPledgeKey,
+    clockOffsetMs,
+  } = useLive(code);
   const reduceMotion = usePrefersReducedMotion();
   const [flash, setFlash] = useState(false);
   const [flashItem, setFlashItem] = useState<string | null>(null);
@@ -395,7 +489,12 @@ export function EngagerPage() {
   /** Item that just got a bid: shown in the spotlight until the next rotation. */
   const [pinned, setPinned] = useState<string | null>(null);
   const [pinNeeds, setPinNeeds] = useState(false);
+  const [pinProject, setPinProject] = useState(false);
+  const [missionPulse, setMissionPulse] = useState(false);
   const [celebrateId, setCelebrateId] = useState<string | null>(null);
+  const [activity, setActivity] = useState<ActivityCallout | null>(null);
+  const [milestone, setMilestone] = useState<MilestoneBanner | null>(null);
+  const prevProjectPct = useRef<number | null>(null);
   const [page, setPage] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [clockTick, setClockTick] = useState(0);
@@ -413,6 +512,22 @@ export function EngagerPage() {
     setGlowItem(itemId);
     // A new bid puts that item in the spotlight right away (for a full rotation slot).
     if (itemId) setPinned(itemId);
+    if (lastBid) {
+      const ccyNow = parseCurrency(live?.event.currency);
+      const amtStr = formatAmount(lastBid.amount, ccyNow);
+      const bidSnap = lastBid;
+      setActivity({
+        id: Date.now(),
+        kind: "bid",
+        amount: amtStr,
+        renderText: (lang) =>
+          translate(lang, "screen.activityBid", {
+            amount: amtStr,
+            title: bidSnap.itemTitle,
+            name: bidSnap.guestName || translate(lang, "screen.guest"),
+          }),
+      });
+    }
     const t = setTimeout(() => {
       setFlash(false);
       setFlashItem(null);
@@ -427,20 +542,92 @@ export function EngagerPage() {
   useEffect(() => {
     if (!pledgeKey || !lastPledge) return;
     setPinNeeds(true);
+    const ccyNow = parseCurrency(live?.event.currency);
+    const amtStr = formatAmount(lastPledge.amount, ccyNow);
+    const pledgeSnap = lastPledge;
+    setActivity({
+      id: Date.now(),
+      kind: "pledge",
+      funded: pledgeSnap.hitTarget,
+      amount: amtStr,
+      renderText: (lang) =>
+        translate(lang, "screen.pledged", {
+          name: pledgeSnap.anonymous || !pledgeSnap.guestName ? translate(lang, "screen.guest") : pledgeSnap.guestName,
+          amount: amtStr,
+        }),
+    });
     if (lastPledge.hitTarget) setCelebrateId(lastPledge.needId);
     const clear = window.setTimeout(() => setCelebrateId(null), reduceMotion ? 4000 : 8000);
     return () => window.clearTimeout(clear);
   }, [pledgeKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (items.length === 0 && (live?.needs?.length ?? 0) === 0) return;
+    if (!projectPledgeKey || !lastProjectPledge) return;
+    setPinProject(true);
+    setMissionPulse(true);
+    const ccyNow = parseCurrency(live?.event.currency);
+    const amtStr = formatAmount(lastProjectPledge.amount, ccyNow);
+    const snap = lastProjectPledge;
+    setActivity({
+      id: Date.now(),
+      kind: "gewerk",
+      funded: snap.funded,
+      amount: amtStr,
+      renderText: (lang) => {
+        const who = snap.anonymous || !snap.guestName ? translate(lang, "screen.guest") : snap.guestName;
+        const tradeTitle = seedText(snap.copyKey, "title", snap.gewerkTitle, lang);
+        return snap.funded
+          ? translate(lang, "screen.activityGewerkFunded", { title: tradeTitle, name: who })
+          : translate(lang, "screen.activityGewerk", { name: who, amount: amtStr, title: tradeTitle });
+      },
+    });
+    const pulseDone = window.setTimeout(() => setMissionPulse(false), 1800);
+    return () => window.clearTimeout(pulseDone);
+  }, [projectPledgeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!activity) return;
+    const id = window.setTimeout(() => setActivity(null), reduceMotion ? 3200 : 5500);
+    return () => window.clearTimeout(id);
+  }, [activity, reduceMotion]);
+
+  useEffect(() => {
+    const proj = live?.projects?.[0];
+    if (!proj) return;
+    if (prevProjectPct.current == null) {
+      prevProjectPct.current = proj.percent;
+      return;
+    }
+    const prev = prevProjectPct.current;
+    prevProjectPct.current = proj.percent;
+    const hit = crossedMilestone(prev, proj.percent);
+    if (!hit) return;
+    setMissionPulse(true);
+    setMilestone({
+      percent: hit,
+      raised: proj.raised,
+      target: proj.target,
+      title: proj.title,
+      copyKey: proj.copyKey,
+    });
+    const clearMilestone = window.setTimeout(() => setMilestone(null), reduceMotion ? 4000 : 7500);
+    const clearPulse = window.setTimeout(() => setMissionPulse(false), 2200);
+    return () => {
+      window.clearTimeout(clearMilestone);
+      window.clearTimeout(clearPulse);
+    };
+  }, [live?.projects, reduceMotion]);
+
+  useEffect(() => {
+    if (items.length === 0 && (live?.needs?.length ?? 0) === 0 && (live?.projects?.length ?? 0) === 0) return;
     const id = setInterval(() => {
       setPinned(null);
       setPinNeeds(false);
+      setPinProject(false);
       setStep((s) => s + 1);
     }, SPOTLIGHT_MS);
     return () => clearInterval(id);
-  }, [items.length, live?.needs?.length, pinned, pinNeeds]);
+  }, [items.length, live?.needs?.length, live?.projects?.length, pinned, pinNeeds, pinProject]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 30_000);
@@ -515,7 +702,9 @@ export function EngagerPage() {
   const donorsOn = live.event.donorRecognition !== false && live.event.topDonorsOnScreen !== false;
   const spotlightDonors = Boolean(live.event.spotlightTopDonors) && live.event.donorRecognition !== false;
   const projects = live.projects ?? [];
-  const frame = bigScreenFrame(step, needs.length, Boolean(spotlightNeed), pinNeeds, donorsOn, spotlightDonors, projects.length);
+  const primaryProject = projects[0] ?? null;
+  const baseFrame = bigScreenFrame(step, needs.length, Boolean(spotlightNeed), pinNeeds, donorsOn, spotlightDonors, projects.length);
+  const frame = pinProject && primaryProject && !spotlightNeed && !spotlightDonors ? "projects" : baseFrame;
   const topDonors = live.topDonors ?? [];
   const serverNow = Date.now() + clockOffsetMs + clockTick * 0;
   const clock = auctionClock({
@@ -576,6 +765,15 @@ export function EngagerPage() {
         </div>
       </header>
       <div className="engager-stage">
+      {primaryProject && (
+        <SchoolMissionBar
+          project={primaryProject}
+          money={money}
+          screenLang={screenLang}
+          reduceMotion={reduceMotion}
+          pulse={missionPulse}
+        />
+      )}
       {closed ? (
         <ClosedHero
           screenLang={screenLang}
@@ -729,13 +927,63 @@ export function EngagerPage() {
 
         {joinUrl && !closed && (
           <section className="panel join-qr">
-            <p className="join-qr-title"><Line mode={screenLang} k="screen.scan" /></p>
+            <p className="join-qr-title">
+              <Line mode={screenLang} k={primaryProject ? "screen.scanSchool" : "screen.scan"} />
+            </p>
+            <p className="join-qr-sub">
+              <Line mode={screenLang} k="screen.scanSub" />
+            </p>
             <div className="join-qr-code">
-              <QRCodeSVG value={joinUrl} size={220} marginSize={2} level="M" title={`${translate(screenLang === "de" ? "de" : "en", "screen.scan")}: ${joinUrl}`} />
+              <QRCodeSVG value={joinUrl} size={230} marginSize={2} level="M" title={`${translate(screenLang === "de" ? "de" : "en", primaryProject ? "screen.scanSchool" : "screen.scan")}: ${joinUrl}`} />
             </div>
+            <p className="join-qr-url">{shortJoin(joinUrl)}</p>
           </section>
         )}
       </div>
+
+      {activity && (
+        <div
+          key={activity.id}
+          className={`engager-callout is-${activity.kind}${activity.funded ? " is-funded" : ""}${reduceMotion ? " is-still" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="engager-callout-icon" aria-hidden="true">
+            {activity.kind === "gewerk" ? (activity.funded ? "🏆" : "🏫") : activity.kind === "pledge" ? "💛" : "🔥"}
+          </span>
+          <span className="engager-callout-text">
+            <Dual mode={screenLang} text={activity.renderText} />
+          </span>
+          <strong className="engager-callout-amount">{activity.amount}</strong>
+        </div>
+      )}
+
+      {milestone && (
+        <div className={`milestone-celebrate${reduceMotion ? " is-still" : ""}`} role="status" aria-live="assertive">
+          {!reduceMotion && (
+            <div className="paddle-confetti" aria-hidden="true">
+              {Array.from({ length: 18 }, (_, i) => (
+                <i key={i} />
+              ))}
+            </div>
+          )}
+          <div className="milestone-card">
+            <p className="milestone-kicker">
+              <span aria-hidden="true">{milestone.percent === 100 ? "🏆" : "🎉"}</span>{" "}
+              <Line mode={screenLang} k="screen.milestoneKicker" />
+            </p>
+            <h2 className="milestone-pct">
+              <Line mode={screenLang} k="screen.milestoneTitle" vars={{ percent: milestone.percent }} />
+            </h2>
+            <p className="milestone-sub">
+              <Line mode={screenLang} k={MILESTONE_KEY[milestone.percent]} />
+            </p>
+            <p className="milestone-figures">
+              <strong>{money(milestone.raised)}</strong> / {money(milestone.target)}
+            </p>
+          </div>
+        </div>
+      )}
 
       {ticker.length > 0 && (
         <div className="pledge-ticker-wrap">

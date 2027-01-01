@@ -1,7 +1,15 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLanguage } from "../src/i18n";
 import { bigScreenFrame } from "../src/lib/pledgeLogic";
-import { nextOpenTrade, pledgePresets, projectProgress, tradeProgress } from "../src/lib/projectLogic";
+import {
+  crossedMilestone,
+  nextOpenTrade,
+  pledgePresets,
+  projectProgress,
+  quickPledgeChips,
+  tradeProgress,
+} from "../src/lib/projectLogic";
 import { seedText } from "../src/lib/projectCopy";
 import { buildingStage } from "../src/lib/buildingStage";
 
@@ -64,5 +72,76 @@ describe("projector project frame", () => {
     expect(bigScreenFrame(0, 0, false, false, false, false, 1)).toBe("auction");
     expect(bigScreenFrame(1, 0, false, false, false, false, 1)).toBe("projects");
     expect(bigScreenFrame(3, 2, false, false, true, false, 1)).toBe("projects");
+  });
+});
+
+describe("1-tap quick-pledge chips and milestone triggers", () => {
+  it("returns currency-appropriate quick-pledge chips plus Complete Gewerk when remaining > 0", () => {
+    expect(quickPledgeChips(50_000, "THB")).toEqual([
+      { amount: 1_000, kind: "preset" },
+      { amount: 2_500, kind: "preset" },
+      { amount: 5_000, kind: "preset" },
+      { amount: 10_000, kind: "preset" },
+      { amount: 50_000, kind: "complete" },
+    ]);
+    expect(quickPledgeChips(4_000, "THB")).toEqual([
+      { amount: 1_000, kind: "preset" },
+      { amount: 2_500, kind: "preset" },
+      { amount: 4_000, kind: "complete" },
+    ]);
+    expect(quickPledgeChips(800, "THB")).toEqual([
+      { amount: 250, kind: "preset" },
+      { amount: 500, kind: "preset" },
+      { amount: 800, kind: "complete" },
+    ]);
+    expect(quickPledgeChips(100, "THB")).toEqual([
+      { amount: 100, kind: "complete" },
+    ]);
+    expect(quickPledgeChips(0, "THB")).toEqual([]);
+    expect(quickPledgeChips(400, "EUR")).toEqual([
+      { amount: 25, kind: "preset" },
+      { amount: 50, kind: "preset" },
+      { amount: 100, kind: "preset" },
+      { amount: 250, kind: "preset" },
+      { amount: 400, kind: "complete" },
+    ]);
+    expect(quickPledgeChips(80, "USD")).toEqual([
+      { amount: 25, kind: "preset" },
+      { amount: 50, kind: "preset" },
+      { amount: 80, kind: "complete" },
+    ]);
+  });
+
+  it("detects 25% / 50% / 75% / 100% school building milestones cleanly", () => {
+    expect(crossedMilestone(20, 25)).toBe(25);
+    expect(crossedMilestone(49.9, 50.1)).toBe(50);
+    expect(crossedMilestone(60, 78)).toBe(75);
+    expect(crossedMilestone(90, 100)).toBe(100);
+    // Jumping over multiple thresholds celebrates the highest milestone crossed
+    expect(crossedMilestone(10, 80)).toBe(75);
+    // Same bucket, decrease, or NaN does not trigger
+    expect(crossedMilestone(25, 49.9)).toBeNull();
+    expect(crossedMilestone(60, 55)).toBeNull();
+    expect(crossedMilestone(Number.NaN, 50)).toBeNull();
+  });
+
+  it("wires persistent school progress, mission hook, clickable strip, and poster PDF link", () => {
+    const engager = readFileSync(new URL("../src/pages/EngagerPage.tsx", import.meta.url), "utf8");
+    const join = readFileSync(new URL("../src/pages/JoinPage.tsx", import.meta.url), "utf8");
+    const bid = readFileSync(new URL("../src/pages/BidPage.tsx", import.meta.url), "utf8");
+    const projects = readFileSync(new URL("../src/pages/ProjectsPage.tsx", import.meta.url), "utf8");
+    const hostCard = readFileSync(new URL("../src/pages/HostEventCard.tsx", import.meta.url), "utf8");
+
+    expect(engager).toContain("SchoolMissionBar");
+    expect(engager).toContain("screen.scanSchool");
+    expect(engager).toContain("crossedMilestone");
+    expect(join).toContain("join.missionHook");
+    expect(join).toContain("g-join-school");
+    expect(bid).toContain("g-school-strip");
+    expect(bid).toContain("bid.schoolStripCta");
+    expect(projects).toContain("quickPledgeChips");
+    expect(projects).toContain("g-celebrate-banner");
+    expect(hostCard).toContain("school-poster.pdf");
+    expect(hostCard).toContain("School Building A4 Poster PDF");
   });
 });

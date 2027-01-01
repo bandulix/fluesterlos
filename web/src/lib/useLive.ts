@@ -24,6 +24,22 @@ export type PledgeFlash = {
   raised: number;
 };
 
+export type ProjectPledgeFlash = {
+  pledgeId: string;
+  gewerkId: string;
+  gewerkTitle: string;
+  copyKey?: string | null;
+  amount: number;
+  anonymous: boolean;
+  guestName: string;
+  funded: boolean;
+  gewerkPercent: number;
+  projectPercent: number;
+  projectRaised: number;
+  projectTarget: number;
+  createdAt: string;
+};
+
 export function useLive(code: string | undefined) {
   const [live, setLive] = useState<LivePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +47,8 @@ export function useLive(code: string | undefined) {
   const [lastBid, setLastBid] = useState<BidFlash | null>(null);
   const [lastPledge, setLastPledge] = useState<PledgeFlash | null>(null);
   const [pledgeKey, setPledgeKey] = useState(0);
+  const [lastProjectPledge, setLastProjectPledge] = useState<ProjectPledgeFlash | null>(null);
+  const [projectPledgeKey, setProjectPledgeKey] = useState(0);
   // Server clock minus device clock, refreshed with every update (countdowns use server time).
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
 
@@ -63,6 +81,13 @@ export function useLive(code: string | undefined) {
           setPledgeKey((k) => k + 1);
         } catch { /* ignore */ }
       });
+      es.addEventListener("project_pledge", (ev) => {
+        try {
+          const pledge = JSON.parse((ev as MessageEvent).data) as ProjectPledgeFlash;
+          setLastProjectPledge(pledge);
+          setProjectPledgeKey((k) => k + 1);
+        } catch { /* ignore */ }
+      });
       es.onerror = () => {
         if (!cancelled) setError("Live connection interrupted — retrying…");
       };
@@ -75,5 +100,15 @@ export function useLive(code: string | undefined) {
     };
   }, [code]);
 
-  return { live, error, flashKey, lastBid, lastPledge, pledgeKey, clockOffsetMs };
+  return {
+    live,
+    error,
+    flashKey,
+    lastBid,
+    lastPledge,
+    pledgeKey,
+    lastProjectPledge,
+    projectPledgeKey,
+    clockOffsetMs,
+  };
 }
