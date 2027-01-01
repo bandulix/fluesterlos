@@ -1,9 +1,9 @@
-import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { QRCodeCanvas } from "qrcode.react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, assetUrl, getGuestToken, uploadForm } from "../lib/api";
 import type { ItemKind, Sponsor } from "../lib/api";
 import { formatAmount, parseCurrency } from "../lib/money";
+import { formatParticipantRef } from "../lib/myTotal";
 import { saveImage } from "../lib/saveImage";
 import { listTitles } from "../lib/listTitles";
 import { formatInZone } from "../lib/time";
@@ -22,10 +22,13 @@ function receiptCopy(note: string): string {
   return note === MERCY_RECEIPT_PLACEHOLDER ? t("inv.mercyReceipt") : note;
 }
 
-function payMethodLabel(method: string | null | undefined, hasPromptPay: boolean): string {
+function payMethodLabel(method: string | null | undefined, hasStaticQr: boolean): string {
   if (method === "cash") return t("inv.cash");
+  if (method === "manual") return t("inv.manual");
   if (method === "bank_transfer") return t("inv.bank");
-  if (method === "promptpay" || hasPromptPay) return t("inv.promptpay");
+  if (method === "qr") return t("inv.qr");
+  if (method === "promptpay") return t("inv.promptpay");
+  if (hasStaticQr) return t("inv.qr");
   return t("inv.deskPay");
 }
 
@@ -33,8 +36,11 @@ type InvoiceResponse = {
   event: { id: string; code: string; title: string; status: string; currency?: string };
   invoice: null | {
     id: string;
+    participantRef?: string;
     total: number;
-    status: "unpaid" | "payslip_uploaded" | "paid";
+    paidAmount?: number | null;
+    paymentNote?: string;
+    status: "unpaid" | "payslip_uploaded" | "partial" | "paid";
     hasPayslip: boolean;
     paidAt: string | null;
     lotsTotal?: number;
@@ -87,28 +93,14 @@ type InvoiceResponse = {
   message?: string;
   payment?: {
     payeeName: string;
-    promptpayId: string;
-    promptpayPayload: string | null;
+    promptpayId?: string;
+    promptpayPayload?: string | null;
+    staticQrOnly?: boolean;
+    participantRef?: string;
     hasHostQrImage: boolean;
     hostQrImageUrl: string | null;
   };
 };
-
-/** PromptPay QR drawn on a canvas, shown as an <img> so it can also be saved by long-press. */
-function PromptPayQr({ payload, label }: { payload: string; label: string }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    const id = requestAnimationFrame(() => setSrc(canvas.current?.toDataURL("image/png") ?? null));
-    return () => cancelAnimationFrame(id);
-  }, [payload]);
-  return (
-    <>
-      <QRCodeCanvas ref={canvas} value={payload} size={640} marginSize={4} level="M" style={{ display: "none" }} />
-      {src ? <img className="g-qr" src={src} alt={label} /> : <div className="g-qr g-qr-loading" aria-hidden="true" />}
-    </>
-  );
-}
 
 const emailLaterKey = (code: string) => `fl_email_later_${code.toLowerCase()}`;
 
@@ -126,7 +118,6 @@ export function InvoicePage() {
   const [emailLater, setEmailLater] = useState(() => sessionStorage.getItem(emailLaterKey(code)) === "1");
   const [receiptName, setReceiptName] = useState("");
   const [savingReceipt, setSavingReceipt] = useState(false);
-  const qrWrap = useRef<HTMLDivElement>(null);
   const clearToast = useCallback(() => setToast(null), []);
   const say = (text: string) => setToast({ id: Date.now(), text });
 
@@ -199,13 +190,19 @@ export function InvoicePage() {
   }
 
   async function onSaveQr(src: string | null | undefined) {
-    const img = src ?? qrWrap.current?.querySelector("img")?.getAttribute("src");
-    if (!img) return;
+    if (!src) return;
     try {
-      await saveImage(img, `promptpay-${code}.png`);
+      await saveImage(src, `payment-qr-${code}.png`);
     } catch (err) {
       setError((err as Error).message);
     }
+  }
+
+  function onCopyRef(refId: string) {
+    navigator.clipboard?.writeText(refId).then(
+      () => say(t("inv.refCopied", { ref: refId })),
+      () => undefined,
+    );
   }
 
   if (!data && !error) {
@@ -227,9 +224,15 @@ export function InvoicePage() {
   const pay = data.payment;
   const ccy = parseCurrency(data.event.currency);
   const fmt = (n: number) => formatAmount(n, ccy);
-  const hostQrSrc = assetUrl(pay?.hostQrImageUrl);
+  const hostQrSrc = pay?.hasHostQrImage ? assetUrl(pay.hostQrImageUrl) : undefined;
+  const participantRef = inv ? (inv.participantRef || pay?.participantRef || formatParticipantRef(null, inv.id)) : "";
   const hasVoucher = Boolean(inv?.lines.some((l) => l.kind === "voucher"));
   const paid = inv?.status === "paid";
+  const partial = inv?.status === "partial";
+  const remainingDue =
+    inv && partial && inv.paidAmount != null
+      ? Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100)
+      : inv?.total ?? 0;
   const knownEmail = data.guest?.email ?? null;
   const toCollect = (inv?.lines ?? []).filter((l) => l.kind === "physical" && !l.handedOverAt).map((l) => l.title);
   // Voucher winners without an email: ask first (above payment) so it isn't missed — skippable.
@@ -324,8 +327,23 @@ export function InvoicePage() {
               <span className="g-price-label">{paid ? t("inv.title") : t("inv.total")}</span>
               <strong className="g-total">{fmt(inv.total)}</strong>
               <span className={`g-pay-status is-${inv.status}`}>
-                {paid ? `✓ ${t("inv.statusPaid")}` : inv.status === "payslip_uploaded" ? t("inv.statusSlip") : t("inv.statusUnpaid")}
+                {paid
+                  ? `✓ ${t("inv.statusPaid")}`
+                  : partial
+                    ? t("inv.statusPartial")
+                    : inv.status === "payslip_uploaded"
+                      ? t("inv.statusSlip")
+                      : t("inv.statusUnpaid")}
               </span>
+              {partial && inv.paidAmount != null && (
+                <p className="g-muted g-small">
+                  {t("inv.partialSummary", {
+                    paid: fmt(inv.paidAmount),
+                    total: fmt(inv.total),
+                    remaining: fmt(remainingDue),
+                  })}
+                </p>
+              )}
               {(() => {
                 const hasLots = inv.lines.length > 0;
                 const hasGewerke = (inv.gewerke?.length ?? 0) > 0;
@@ -420,39 +438,55 @@ export function InvoicePage() {
             </div>
             <div className="g-pay-method">
               <span className="g-price-label">{t("inv.method")}</span>
-              <strong>{payMethodLabel(inv.paymentMethod, Boolean(pay?.promptpayPayload))}</strong>
+              <strong>{payMethodLabel(inv.paymentMethod, Boolean(hostQrSrc))}</strong>
             </div>
 
             {emailFirst && emailCard}
 
             {!paid && inv.total > 0 && (
               <div className="g-card g-pay" id="pay">
-                <h2>{t("inv.payAllTitle")}</h2>
+                <h2>{t("inv.staticQrTitle")}</h2>
                 {pay?.payeeName && <p className="g-muted">{t("inv.payee", { name: pay.payeeName })}</p>}
-                <div className="g-qr-wrap" ref={qrWrap}>
-                  {pay?.promptpayPayload ? (
-                    <PromptPayQr payload={pay.promptpayPayload} label={t("inv.payAllTitle")} />
-                  ) : hostQrSrc ? (
-                    <img className="g-qr" src={hostQrSrc} alt={t("inv.payAllTitle")} />
-                  ) : null}
-                </div>
-                {pay?.promptpayPayload || hostQrSrc ? (
-                  <>
-                    <p className="g-muted g-center">
-                      {((inv.gewerke?.length ?? 0) > 0 || (inv.donations?.length ?? 0) > 0)
-                        ? t("inv.combinedPayNote", { amount: fmt(inv.total) })
-                        : ccy === "THB"
-                          ? t("inv.payHint")
-                          : t("inv.payAmountNote", { amount: fmt(inv.total) })}
+
+                <div className={`g-static-qr-layout${hostQrSrc ? "" : " is-no-qr"}`}>
+                  {hostQrSrc ? (
+                    <div className="g-static-qr-media">
+                      <img className="g-qr" src={hostQrSrc} alt={t("inv.staticQrTitle")} />
+                      <button type="button" className="g-secondary" onClick={() => onSaveQr(hostQrSrc)}>
+                        ⬇ {t("inv.saveQr")}
+                      </button>
+                      <p className="g-muted g-small g-center">{t("inv.saveQrHint")}</p>
+                    </div>
+                  ) : (
+                    <p className="g-info" role="status">
+                      {t("inv.noStaticQr", { ref: participantRef, amount: fmt(remainingDue) })}
                     </p>
-                    <button type="button" className="g-secondary" onClick={() => onSaveQr(pay?.promptpayPayload ? null : hostQrSrc)}>
-                      ⬇ {t("inv.saveQr")}
-                    </button>
-                    <p className="g-muted g-small g-center">{t("inv.saveQrHint")} {t("inv.orDesk")}</p>
-                  </>
-                ) : (
-                  <p className="g-info">{t("inv.noQr")}</p>
-                )}
+                  )}
+
+                  <div className="g-static-qr-details">
+                    <div className="g-static-qr-box">
+                      <span className="g-price-label">{t("inv.total")}</span>
+                      <strong className="g-static-qr-amount">{fmt(remainingDue)}</strong>
+                    </div>
+                    <div className="g-static-qr-box">
+                      <span className="g-price-label">{t("inv.participantRef")}</span>
+                      <div className="g-ref-row">
+                        <strong className="g-static-qr-ref">{participantRef}</strong>
+                        <button
+                          type="button"
+                          className="g-btn-small"
+                          onClick={() => onCopyRef(participantRef)}
+                        >
+                          {t("inv.copyRef")}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="g-manual-note" role="note">
+                      {t("inv.manualAmountNote", { amount: fmt(remainingDue), ref: participantRef })}
+                    </p>
+                    {hostQrSrc && <p className="g-muted g-small">{t("inv.orDesk")}</p>}
+                  </div>
+                </div>
 
                 <h2 className="g-slip-title">{t("inv.slipTitle")}</h2>
                 <label className={`g-primary g-upload${uploading ? " is-busy" : ""}`}>

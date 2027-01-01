@@ -13,7 +13,9 @@ import { registerRestRoutes } from "../src/rest.js";
 import { registerProjectRoutes } from "../src/projectRoutes.js";
 import { presentSupporters, type GiftRow } from "../src/projects.js";
 import { resolveGuestJoinTarget, validateGuestJoinInput } from "../src/guestAuth.js";
-import { computeCombinedInvoiceTotals } from "../src/invoices.js";
+import { computeCombinedInvoiceTotals, formatParticipantRef } from "../src/invoices.js";
+import { registerInvoiceGuestRoutes } from "../src/invoiceGuestRoutes.js";
+import { registerInvoiceHostRoutes } from "../src/invoiceHostRoutes.js";
 import { promptPayPayload } from "../src/promptpay.js";
 import { resultsCsv, resultsXlsx, type EventResults } from "../src/results.js";
 import {
@@ -986,6 +988,343 @@ describe("Typ B trade funding: supporters list formatting & hard cap concurrency
       });
       expect(afterCap.statusCode).toBe(409);
       expect(forUpdateCalls).toBeGreaterThanOrEqual(11);
+    } finally {
+      poolQuerySpy.mockRestore();
+      poolConnectSpy.mockRestore();
+      await app.close();
+    }
+  });
+});
+
+describe("Feature Cycle 3: Static QR consolidated checkout & fast admin payment statuses (unit)", () => {
+  it("formats participant reference IDs as FL-XXX from guestNo with clean invoice-id fallback", () => {
+    expect(formatParticipantRef(1)).toBe("FL-001");
+    expect(formatParticipantRef(42)).toBe("FL-042");
+    expect(formatParticipantRef(105)).toBe("FL-105");
+    expect(formatParticipantRef(null, "9f8e7d6c-1111-4111-8111-111111111111")).toBe("FL-9F8E7D");
+  });
+
+  it("serves static QR checkout with participantRef FL-042 and no dynamic QR payload required", async () => {
+    const eventId = "44444444-4444-4444-8444-444444444444";
+    const guestId = "55555555-5555-4555-8555-555555555555";
+    const invoiceId = "66666666-6666-4666-8666-666666666666";
+    const startsAt = new Date(Date.now() - 7_200_000);
+    const endsAt = new Date(Date.now() - 60_000); // closed
+
+    const app = Fastify({ logger: false });
+    registerInvoiceGuestRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) =>
+        code === "gala26"
+          ? { id: eventId, code: "gala26", title: "Gala 2026", starts_at: startsAt, ends_at: endsAt, currency: "THB" }
+          : undefined,
+    });
+    await app.ready();
+
+    const poolQuerySpy = vi.spyOn(pool, "query").mockImplementation((async (sql: string) => {
+      const s = sql.trim();
+      if (s.includes("FROM guests WHERE token = $1")) {
+        return {
+          rows: [
+            {
+              id: guestId,
+              event_id: eventId,
+              name: "Anna Müller",
+              email: "anna@example.org",
+              phone: null,
+              guest_no: 42,
+              receipt_name: null,
+            },
+          ],
+        };
+      }
+      if (s.includes("SELECT starts_at, ends_at FROM events WHERE id = $1")) {
+        return { rows: [{ starts_at: startsAt, ends_at: endsAt }] };
+      }
+      if (s.includes("FROM invoices inv") && s.includes("WHERE inv.event_id = $1 AND inv.guest_id = $2")) {
+        return {
+          rows: [
+            {
+              id: invoiceId,
+              event_id: eventId,
+              guest_id: guestId,
+              total: "12500.00",
+              lots_total: "7500.00",
+              gewerke_total: "5000.00",
+              donations_total: "0.00",
+              status: "unpaid",
+              payslip_path: null,
+              paid_at: null,
+              paid_amount: null,
+              payment_note: "",
+              payment_method: null,
+              vouchers_emailed_at: null,
+              receipt_name: null,
+              donation_channel: null,
+              donation_channel_source: null,
+              guest_name: "Anna Müller",
+              guest_email: "anna@example.org",
+              guest_phone: null,
+              guest_no: 42,
+            },
+          ],
+        };
+      }
+      if (s.includes("FROM invoice_lines il")) {
+        return {
+          rows: [
+            {
+              item_id: "77777777-7777-4777-8777-777777777777",
+              amount: "7500.00",
+              handed_over_at: null,
+              handed_over_by: null,
+              title: "Hotel Stay",
+              description: "",
+              kind: "voucher",
+              voucher_pdf_path: null,
+              sort_order: 0,
+              sponsor_id: null,
+              sponsor_name: null,
+              sponsor_logo_path: null,
+            },
+          ],
+        };
+      }
+      if (s.includes("FROM invoice_gewerke")) {
+        return {
+          rows: [
+            {
+              gewerk_id: "88888888-8888-4888-8888-888888888888",
+              project_title: "Schulgebäude",
+              title: "Dach",
+              amount: "5000.00",
+            },
+          ],
+        };
+      }
+      if (s.includes("FROM invoice_donations")) {
+        return { rows: [] };
+      }
+      if (s.includes("SELECT promptpay_id, payee_name, qr_image_path FROM host_settings")) {
+        // Static QR image uploaded, NO promptpay_id -> promptpayPayload stays null!
+        return {
+          rows: [{ promptpay_id: null, payee_name: "Thai.GER Supporters", qr_image_path: "qr/host-qr.png" }],
+        };
+      }
+      if (s.includes("FROM host_settings WHERE id = 1")) {
+        return {
+          rows: [
+            {
+              donation_threshold: "10000",
+              mercy_display_name: "",
+              mercy_instructions: "",
+              mercy_bank_details: "",
+              mercy_payment_link: "",
+              mercy_qr_path: null,
+              mercy_receipt_note: "",
+              wolfgang_display_name: "",
+              wolfgang_qr_path: null,
+              wolfgang_promptpay_id: null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    }) as unknown as typeof pool.query);
+
+    const poolConnectSpy = vi.spyOn(pool, "connect").mockImplementation((async () => ({
+      query: async (sql: string) => {
+        if (sql.includes("SELECT id, status FROM invoices")) {
+          return { rows: [{ id: invoiceId, status: "unpaid" }] };
+        }
+        return { rows: [] };
+      },
+      release: () => undefined,
+    })) as unknown as typeof pool.connect);
+
+    try {
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/events/gala26/invoice",
+        headers: { "x-guest-token": "guest-tok-42" },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.invoice).toMatchObject({
+        id: invoiceId,
+        participantRef: "FL-042",
+        total: 12500,
+        lotsTotal: 7500,
+        gewerkeTotal: 5000,
+      });
+      expect(body.payment).toMatchObject({
+        staticQrOnly: true,
+        participantRef: "FL-042",
+        promptpayPayload: null,
+        hasHostQrImage: true,
+        hostQrImageUrl: "/api/events/gala26/payment-qr-image",
+      });
+    } finally {
+      poolQuerySpy.mockRestore();
+      poolConnectSpy.mockRestore();
+      await app.close();
+    }
+  });
+
+  it("persists admin partial payment (paidAmount + payment_note), note updates, and final QR / cash-manual confirmation", async () => {
+    const eventId = "44444444-4444-4444-8444-444444444444";
+    const guestId = "55555555-5555-4555-8555-555555555555";
+    const invoiceId = "66666666-6666-4666-8666-666666666666";
+    const startsAt = new Date(Date.now() - 7_200_000);
+    const endsAt = new Date(Date.now() - 60_000);
+
+    const state = {
+      id: invoiceId,
+      event_id: eventId,
+      guest_id: guestId,
+      total: "10000.00",
+      donations_total: "0.00",
+      status: "unpaid" as "unpaid" | "payslip_uploaded" | "partial" | "paid",
+      payment_method: null as string | null,
+      paid_by: null as string | null,
+      paid_amount: null as number | null,
+      payment_note: "",
+      payslip_path: null as string | null,
+      paid_at: null as Date | null,
+      vouchers_emailed_at: null as Date | null,
+      guest_name: "Anna Müller",
+      guest_email: null as string | null,
+      guest_phone: null as string | null,
+      guest_no: 42,
+      event_title: "Gala 2026",
+      currency: "THB",
+    };
+
+    const app = Fastify({ logger: false });
+    registerInvoiceHostRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) =>
+        code === "gala26"
+          ? { id: eventId, code: "gala26", title: "Gala 2026", starts_at: startsAt, ends_at: endsAt, currency: "THB" }
+          : undefined,
+      requireHost: async () => ({ id: "h-1", email: "admin@example.org", role: "owner" as const }),
+    });
+    await app.ready();
+
+    const poolQuerySpy = vi.spyOn(pool, "query").mockImplementation((async (sql: string, params?: unknown[]) => {
+      const s = sql.trim();
+      if (s.includes("FROM invoices inv") && s.includes("WHERE inv.id = $1")) {
+        return { rows: [{ ...state }] };
+      }
+      if (s.includes("SELECT starts_at, ends_at FROM events WHERE id = $1")) {
+        return { rows: [{ starts_at: startsAt, ends_at: endsAt }] };
+      }
+      if (s.startsWith("UPDATE invoices SET payment_note = $2 WHERE id = $1")) {
+        state.payment_note = String(params?.[1] ?? "");
+        return { rows: [] };
+      }
+      if (s.includes("FROM invoice_lines il")) {
+        return { rows: [] };
+      }
+      return { rows: [] };
+    }) as unknown as typeof pool.query);
+
+    const poolConnectSpy = vi.spyOn(pool, "connect").mockImplementation((async () => ({
+      query: async (sql: string, params?: unknown[]) => {
+        const s = sql.trim();
+        if (s.includes("SELECT * FROM invoices WHERE id = $1 FOR UPDATE")) {
+          return { rows: [{ ...state }] };
+        }
+        if (s.startsWith("UPDATE invoices SET status = 'partial'")) {
+          state.status = "partial";
+          state.payment_method = String(params?.[1] ?? "manual");
+          state.paid_by = (params?.[2] as string | null) ?? null;
+          state.paid_amount = (params?.[3] as number | null) ?? null;
+          state.payment_note = String(params?.[4] ?? "");
+          return { rows: [] };
+        }
+        if (s.startsWith("UPDATE invoices SET status = 'paid'")) {
+          state.status = "paid";
+          state.paid_at = new Date();
+          state.payment_method = String(params?.[1] ?? "qr");
+          state.paid_by = (params?.[2] as string | null) ?? null;
+          state.paid_amount = (params?.[3] as number | null) ?? null;
+          state.payment_note = String(params?.[4] ?? "");
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+      release: () => undefined,
+    })) as unknown as typeof pool.connect);
+
+    try {
+      // 1) Partial payment with paidAmount > total is rejected with 400
+      const tooHigh = await app.inject({
+        method: "POST",
+        url: `/api/host/invoices/${invoiceId}/confirm-payment`,
+        payload: { status: "partial", method: "manual", paidAmount: 15000, note: "Too much" },
+      });
+      expect(tooHigh.statusCode).toBe(400);
+
+      // 2) Record Partial Payment (Teilzahlung) with paidAmount & payment_note
+      const partial = await app.inject({
+        method: "POST",
+        url: `/api/host/invoices/${invoiceId}/confirm-payment`,
+        payload: {
+          status: "partial",
+          method: "manual",
+          paidAmount: 4000,
+          note: "4,000 THB cash at desk, rest by QR tomorrow",
+        },
+      });
+      expect(partial.statusCode).toBe(200);
+      expect(partial.json()).toMatchObject({
+        ok: true,
+        status: "partial",
+        paidAmount: 4000,
+        paymentNote: "4,000 THB cash at desk, rest by QR tomorrow",
+      });
+      expect(state.status).toBe("partial");
+      expect(state.paid_amount).toBe(4000);
+      expect(state.payment_note).toBe("4,000 THB cash at desk, rest by QR tomorrow");
+
+      // 3) Edit note cleanly via PATCH /note without altering status
+      const editedNote = await app.inject({
+        method: "PATCH",
+        url: `/api/host/invoices/${invoiceId}/note`,
+        payload: { note: "Remaining 6,000 THB arriving via QR ref FL-042" },
+      });
+      expect(editedNote.statusCode).toBe(200);
+      expect(editedNote.json()).toEqual({
+        ok: true,
+        paymentNote: "Remaining 6,000 THB arriving via QR ref FL-042",
+      });
+      expect(state.status).toBe("partial");
+      expect(state.payment_note).toBe("Remaining 6,000 THB arriving via QR ref FL-042");
+
+      // 4) Finalize as Paid (QR) keeping/updating note
+      const paidQr = await app.inject({
+        method: "POST",
+        url: `/api/host/invoices/${invoiceId}/confirm-payment`,
+        payload: {
+          status: "paid",
+          method: "qr",
+          confirmedWithoutSlip: true,
+          note: "Settled in full via QR ref FL-042",
+        },
+      });
+      expect(paidQr.statusCode).toBe(200);
+      expect(paidQr.json()).toMatchObject({
+        ok: true,
+        status: "paid",
+        alreadyPaid: false,
+        paidAmount: 10000,
+        paymentNote: "Settled in full via QR ref FL-042",
+      });
+      expect(state.status).toBe("paid");
+      expect(state.payment_method).toBe("qr");
+      expect(state.paid_amount).toBe(10000);
+      expect(state.payment_note).toBe("Settled in full via QR ref FL-042");
     } finally {
       poolQuerySpy.mockRestore();
       poolConnectSpy.mockRestore();

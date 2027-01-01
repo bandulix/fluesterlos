@@ -3,7 +3,14 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pool } from "./db.js";
 import { auctionStatus, money } from "./auction.js";
-import { listEventInvoices, markInvoicePaid, sendWinnerEmail, setHandedOver } from "./invoices.js";
+import {
+  formatParticipantRef,
+  listEventInvoices,
+  markInvoicePaid,
+  sendWinnerEmail,
+  setHandedOver,
+  updateInvoicePaymentNote,
+} from "./invoices.js";
 import { eventResults, resultsCsv, resultsXlsx } from "./results.js";
 import type { HostUser } from "./hostAuth.js";
 import {
@@ -248,6 +255,7 @@ export function registerInvoiceHostRoutes(
       const payslipPath = (invoice.payslip_path as string | null) ?? null;
       return {
       id: invoice.id,
+      participantRef: formatParticipantRef(invoice.guest_no as number | null | undefined, invoice.id),
       guestId: invoice.guest_id,
       guestName: invoice.guest_name,
       guestFirstName: (invoice.guest_first_name as string | null) ?? null,
@@ -255,6 +263,13 @@ export function registerInvoiceHostRoutes(
       guestEmail: invoice.guest_email ?? null,
       guestPhone: invoice.guest_phone ?? null,
       total: money(invoice.total),
+      paidAmount:
+        invoice.paid_amount != null
+          ? money(invoice.paid_amount)
+          : invoice.status === "paid"
+            ? money(invoice.total)
+            : null,
+      paymentNote: (invoice.payment_note as string | null) ?? "",
       lotsTotal: invoice.lots_total == null ? money(lines.reduce((s, l) => s + money(l.amount), 0)) : money(invoice.lots_total),
       gewerkeTotal,
       donationsTotal,
@@ -303,9 +318,16 @@ export function registerInvoiceHostRoutes(
     const summary = {
       invoices: invoices.length,
       paid: invoices.filter((i) => i.status === "paid").length,
+      partial: invoices.filter((i) => i.status === "partial").length,
       slipsAwaitingReview: invoices.filter((i) => i.status === "payslip_uploaded").length,
       totalAmount: money(invoices.reduce((s, i) => s + i.total, 0)),
-      paidAmount: money(invoices.filter((i) => i.status === "paid").reduce((s, i) => s + i.total, 0)),
+      paidAmount: money(
+        invoices.reduce((s, i) => {
+          if (i.status === "paid") return s + i.total;
+          if (i.status === "partial" && i.paidAmount != null) return s + i.paidAmount;
+          return s;
+        }, 0),
+      ),
       items: allLines.length,
       handedOver: allLines.filter((l) => l.handedOverAt).length,
     };
@@ -328,11 +350,14 @@ export function registerInvoiceHostRoutes(
   });
 
   const confirmSchema = z.object({
-    method: z.enum(["cash", "bank_transfer", "promptpay"]).optional().default("promptpay"),
+    status: z.enum(["paid", "partial"]).optional().default("paid"),
+    method: z.enum(["cash", "bank_transfer", "promptpay", "qr", "manual"]).optional().default("promptpay"),
     confirmedWithoutSlip: z.boolean().optional().default(false),
+    paidAmount: z.number().positive().max(1_000_000_000).optional().nullable(),
+    note: z.string().max(1000).optional(),
   });
 
-  /** Payment desk: mark paid (method), then email vouchers / pickup note when possible. */
+  /** Payment desk: mark paid (QR / cash / manual) or partial payment with optional paidAmount & note, then email vouchers when paid. */
   app.post("/api/host/invoices/:invoiceId/confirm-payment", async (req, reply) => {
     let host: HostUser;
     try { host = (await requireHost(req)) as HostUser; } catch { return reply.code(401).send({ error: "Unauthorized" }); }
@@ -341,8 +366,39 @@ export function registerInvoiceHostRoutes(
     const parsed = confirmSchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
     const paid = await markInvoicePaid(invoiceId, { ...parsed.data, hostEmail: host.email });
+    if (paid.status === "partial") {
+      return {
+        ok: true,
+        status: paid.status,
+        alreadyPaid: false,
+        paidAmount: paid.paidAmount,
+        paymentNote: paid.paymentNote,
+        emailStatus: "not_paid" as const,
+        emailed: 0,
+        missingVoucherPdfs: [] as string[],
+      };
+    }
     const email = await sendWinnerEmail(invoiceId);
-    return { ok: true, alreadyPaid: paid.alreadyPaid, ...email };
+    return {
+      ok: true,
+      status: paid.status,
+      alreadyPaid: paid.alreadyPaid,
+      paidAmount: paid.paidAmount,
+      paymentNote: paid.paymentNote,
+      ...email,
+    };
+  });
+
+  const noteSchema = z.object({ note: z.string().max(1000) });
+
+  /** Save/edit payment desk note on an invoice without altering payment status. */
+  app.patch("/api/host/invoices/:invoiceId/note", async (req, reply) => {
+    try { await requireHost(req); } catch { return reply.code(401).send({ error: "Unauthorized" }); }
+    const invoiceId = (req.params as { invoiceId: string }).invoiceId;
+    if (!isUuid(invoiceId)) return reply.code(404).send({ error: "Invoice not found" });
+    const parsed = noteSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    return { ok: true, ...(await updateInvoicePaymentNote(invoiceId, parsed.data.note)) };
   });
 
   /** (Re)send the winner email, e.g. after adding a missing voucher PDF or the guest's email. */

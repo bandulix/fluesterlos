@@ -31,13 +31,15 @@ export type HostSettings = {
   };
 };
 
-import type { PaymentMethod } from "../lib/deskText";
-export type { PaymentMethod } from "../lib/deskText";
+import type { ConfirmPaymentOptions, PaymentMethod } from "../lib/deskText";
+export type { ConfirmPaymentOptions, PaymentMethod } from "../lib/deskText";
 
 export const METHOD_LABEL: Record<PaymentMethod, string> = {
+  qr: "QR",
+  promptpay: "QR / PromptPay",
   cash: "Cash",
+  manual: "Cash / Manual",
   bank_transfer: "Bank transfer",
-  promptpay: "PromptPay",
 };
 
 import type { DeskStatusFilter, HostInvoice } from "../lib/deskText";
@@ -48,6 +50,7 @@ export { afterPaidMessage, deskHandoverText, emailStatusText, filterDeskInvoices
 export type InvoiceSummary = {
   invoices: number;
   paid: number;
+  partial?: number;
   slipsAwaitingReview?: number;
   totalAmount: number;
   paidAmount: number;
@@ -85,20 +88,44 @@ export function PaymentSettingsCard(props: {
   } = props;
   return (
     <div className="card">
-      <h2>PromptPay / Thai QR</h2>
-      <p className="muted">Winners scan one QR for their full invoice total. No Stripe/card.</p>
+      <h2>Static QR Code / Payment Settings</h2>
+      <p className="muted">
+        Upload one static host QR image shown on all consolidated guest invoices. Guests scan it and
+        enter their total amount manually with their Participant Reference ID (e.g. FL-042). No dynamic QR or Stripe/card.
+      </p>
+      <label>
+        Static host QR image (shown on guest invoices)
+        <input
+          type="file"
+          accept="image/*"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onQrUpload(f);
+          }}
+        />
+      </label>
+      {settings?.hasQrImage ? (
+        <p className="muted">
+          Static QR on file —{" "}
+          <a href={`${API_BASE}/api/host/settings/qr`} target="_blank" rel="noreferrer">
+            preview
+          </a>
+        </p>
+      ) : (
+        <p className="banner warn">No static QR uploaded yet — guests will be directed to the payment desk.</p>
+      )}
       <form className="stack" onSubmit={onSave}>
         <label>
-          PromptPay ID (phone or 13-digit national ID)
+          Payee name (shown above the QR on guest invoices)
+          <input value={payeeName} onChange={(e) => setPayeeName(e.target.value)} />
+        </label>
+        <label>
+          Optional PromptPay ID (reference only)
           <input
             value={promptpayId}
             onChange={(e) => setPromptpayId(e.target.value)}
             placeholder="08xxxxxxxx"
           />
-        </label>
-        <label>
-          Payee name
-          <input value={payeeName} onChange={(e) => setPayeeName(e.target.value)} />
         </label>
         <div className="row">
           <button className="button secondary" disabled={busy}>
@@ -111,25 +138,6 @@ export function PaymentSettingsCard(props: {
           )}
         </div>
       </form>
-      <label>
-        Optional static QR image
-        <input
-          type="file"
-          accept="image/*"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) onQrUpload(f);
-          }}
-        />
-      </label>
-      {settings?.hasQrImage && (
-        <p className="muted">
-          Host QR on file —{" "}
-          <a href={`${API_BASE}/api/host/settings/qr`} target="_blank" rel="noreferrer">
-            preview
-          </a>
-        </p>
-      )}
     </div>
   );
 }
@@ -273,11 +281,13 @@ function SlipPreviewModal(props: {
   ccy: ReturnType<typeof parseCurrency>;
   busy: boolean;
   onClose: () => void;
-  onConfirm: (id: string, method: PaymentMethod, confirmedWithoutSlip: boolean) => void;
+  onConfirm: (id: string, opts: ConfirmPaymentOptions) => void;
 }) {
   const { inv, ccy, busy, onClose, onConfirm } = props;
   const slipUrl = `${API_BASE}/api/host/invoices/${inv.id}/payslip`;
   const paid = inv.status === "paid";
+  const [note, setNote] = useState(inv.paymentNote ?? "");
+  const [partialAmt, setPartialAmt] = useState(inv.paidAmount != null ? String(inv.paidAmount) : "");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -286,6 +296,9 @@ function SlipPreviewModal(props: {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const parsedPartial = Number(partialAmt.replace(/,/g, ""));
+  const partialValue = partialAmt.trim() && Number.isFinite(parsedPartial) && parsedPartial > 0 ? parsedPartial : null;
 
   return (
     <div
@@ -298,7 +311,10 @@ function SlipPreviewModal(props: {
       <div className="desk-modal" onClick={(e) => e.stopPropagation()}>
         <div className="row between">
           <div>
-            <h3>{inv.guestName}</h3>
+            <h3>
+              {inv.guestName}
+              {inv.participantRef && <span className="pill desk-ref-pill">{inv.participantRef}</span>}
+            </h3>
             <p className="muted" style={{ margin: 0 }}>
               <strong>{formatAmount(inv.total, ccy)}</strong>
               {inv.guestEmail ? ` · ${inv.guestEmail}` : ""}
@@ -316,22 +332,72 @@ function SlipPreviewModal(props: {
             <img src={slipUrl} alt={`Payment slip from ${inv.guestName}`} className="desk-modal-img" />
           )}
         </div>
+        {!paid && (
+          <div className="desk-modal-controls">
+            <input
+              type="text"
+              className="desk-note-input"
+              value={note}
+              maxLength={1000}
+              placeholder="Note (e.g. partial transfer, ref check, cash split…)"
+              onChange={(e) => setNote(e.target.value)}
+            />
+            <input
+              type="text"
+              inputMode="decimal"
+              className="desk-partial-input"
+              value={partialAmt}
+              placeholder="Partial amt (optional)"
+              onChange={(e) => setPartialAmt(e.target.value)}
+            />
+          </div>
+        )}
         <div className="row between">
           <a className="button secondary" href={slipUrl} target="_blank" rel="noreferrer">
             Open full size ↗
           </a>
           {!paid ? (
-            <button
-              type="button"
-              className="button"
-              disabled={busy}
-              onClick={() => {
-                onConfirm(inv.id, "promptpay", false);
-                onClose();
-              }}
-            >
-              ✓ Confirm payment received ({formatAmount(inv.total, ccy)})
-            </button>
+            <div className="row">
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => {
+                  onConfirm(inv.id, { status: "paid", method: "qr", confirmedWithoutSlip: false, note });
+                  onClose();
+                }}
+              >
+                ✓ Paid (QR)
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy}
+                onClick={() => {
+                  onConfirm(inv.id, {
+                    status: "partial",
+                    method: "qr",
+                    confirmedWithoutSlip: false,
+                    paidAmount: partialValue,
+                    note,
+                  });
+                  onClose();
+                }}
+              >
+                ◑ Partial Payment
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy}
+                onClick={() => {
+                  onConfirm(inv.id, { status: "paid", method: "manual", confirmedWithoutSlip: true, note });
+                  onClose();
+                }}
+              >
+                💵 Cash / Manual
+              </button>
+            </div>
           ) : (
             <span className="pill status-paid">Paid</span>
           )}
@@ -348,21 +414,35 @@ function InvoiceRow(props: {
   tz: string;
   eventCode: string;
   onPreviewSlip: (inv: HostInvoice) => void;
-  onConfirm: (id: string, method: PaymentMethod, confirmedWithoutSlip: boolean) => void;
+  onConfirm: (id: string, opts: ConfirmPaymentOptions) => void;
+  onSaveNote: (id: string, note: string) => void;
   onHandover: (id: string, itemId: string, handedOver: boolean) => Promise<void>;
   onSendEmail: (id: string) => void;
 }) {
-  const { inv, busy, ccy, tz, eventCode, onPreviewSlip, onConfirm, onHandover, onSendEmail } = props;
-  const [method, setMethod] = useState<PaymentMethod>(inv.hasPayslip ? "promptpay" : "cash");
-  const [withoutSlip, setWithoutSlip] = useState(false);
+  const { inv, busy, ccy, tz, eventCode, onPreviewSlip, onConfirm, onSaveNote, onHandover, onSendEmail } = props;
+  const [note, setNote] = useState(inv.paymentNote ?? "");
+  const [partialAmt, setPartialAmt] = useState(inv.paidAmount != null && inv.status === "partial" ? String(inv.paidAmount) : "");
+  const [partialOpen, setPartialOpen] = useState(inv.status === "partial");
+  const [partialError, setPartialError] = useState<string | null>(null);
   // Optimistic handover state: the box flips immediately; only that box is disabled while saving.
   const [optimistic, setOptimistic] = useState<Record<string, boolean>>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setNote(inv.paymentNote ?? "");
+    if (inv.status === "partial") {
+      setPartialAmt(inv.paidAmount != null ? String(inv.paidAmount) : "");
+      setPartialOpen(true);
+    }
+  }, [inv.id, inv.paymentNote, inv.paidAmount, inv.status]);
+
   const paid = inv.status === "paid";
+  const partial = inv.status === "partial";
   const slipReview = inv.status === "payslip_uploaded";
-  const needsSlipCheck = method !== "cash" && !inv.hasPayslip;
   const hasVouchers = inv.lines.some((l) => l.kind === "voucher");
   const slipUrl = `${API_BASE}/api/host/invoices/${inv.id}/payslip`;
+  const noteDirty = note.trim() !== (inv.paymentNote ?? "").trim();
+
   // With the optimistic ticks applied, so the hint updates the moment a box is ticked.
   const desk = paid
     ? deskHandoverText({
@@ -392,16 +472,44 @@ function InvoiceRow(props: {
     }
   }
 
+  function submitPartial() {
+    setPartialError(null);
+    const trimmed = partialAmt.trim();
+    let parsed: number | null = null;
+    if (trimmed) {
+      const n = Number(trimmed.replace(/,/g, ""));
+      if (!Number.isFinite(n) || n <= 0) {
+        setPartialError("Enter a partial amount above 0, or leave blank.");
+        return;
+      }
+      if (n > inv.total + 0.001) {
+        setPartialError(`Partial amount cannot exceed ${formatAmount(inv.total, ccy)}.`);
+        return;
+      }
+      parsed = n;
+    }
+    onConfirm(inv.id, {
+      status: "partial",
+      method: inv.hasPayslip ? "qr" : "manual",
+      confirmedWithoutSlip: true,
+      paidAmount: parsed,
+      note,
+    });
+  }
+
   return (
-    <div className={`card nested desk-invoice${slipReview ? " is-slip-review" : ""}`}>
+    <div className={`card nested desk-invoice${slipReview ? " is-slip-review" : ""}${partial ? " is-partial" : ""}`}>
       <div className="desk-hero">
         <strong className="desk-amount">{formatAmount(inv.total, ccy)}</strong>
+        {inv.participantRef && <span className="pill desk-ref-pill">{inv.participantRef}</span>}
         <span className={`pill status-${inv.status}`}>
           {paid
-            ? `paid${inv.paymentMethod ? ` · ${METHOD_LABEL[inv.paymentMethod]}` : ""}`
-            : slipReview
-              ? "Slip uploaded — review"
-              : "unpaid"}
+            ? `Paid${inv.paymentMethod ? ` · ${METHOD_LABEL[inv.paymentMethod]}` : ""}`
+            : partial
+              ? `Partial${inv.paidAmount != null ? ` · ${formatAmount(inv.paidAmount, ccy)} paid` : ""}`
+              : slipReview
+                ? "Slip uploaded — review"
+                : "Unpaid"}
         </span>
       </div>
       <p>
@@ -412,9 +520,9 @@ function InvoiceRow(props: {
         <button
           type="button"
           className="link-button"
-          onClick={() => navigator.clipboard?.writeText(inv.id).catch(() => undefined)}
+          onClick={() => navigator.clipboard?.writeText(inv.participantRef || inv.id).catch(() => undefined)}
         >
-          Copy id
+          Copy ref
         </button>
         {missingPdfs > 0 && (
           <>
@@ -426,9 +534,9 @@ function InvoiceRow(props: {
         )}
       </p>
 
-      {/* 1-click slip review + instant confirmation bar */}
-      {inv.hasPayslip && (
-        <div className="desk-slip-review">
+      {/* Fast Admin Payment Bar: 1-click slip preview right beside Paid (QR) / Partial / Cash-Manual + Note */}
+      <div className="desk-slip-review">
+        {inv.hasPayslip && (
           <button
             type="button"
             className="desk-slip-thumb-btn"
@@ -445,25 +553,106 @@ function InvoiceRow(props: {
                 loading="lazy"
               />
             )}
-            <span className="desk-slip-zoom">Inspect slip</span>
+            <span className="desk-slip-zoom">1-click slip preview</span>
           </button>
+        )}
+
+        <div className="desk-fast-pay">
           <div className="desk-slip-actions">
-            {!paid && (
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() => onConfirm(inv.id, "promptpay", false)}
-              >
-                ✓ Confirm payment received{hasVouchers && inv.guestEmail ? " & email vouchers" : ""}
+            {inv.hasPayslip && (
+              <button type="button" className="button secondary" onClick={() => onPreviewSlip(inv)}>
+                Preview slip
               </button>
             )}
-            <button type="button" className="button secondary" onClick={() => onPreviewSlip(inv)}>
-              Preview slip
+            {!paid && (
+              <>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  onClick={() =>
+                    onConfirm(inv.id, {
+                      status: "paid",
+                      method: "qr",
+                      confirmedWithoutSlip: !inv.hasPayslip,
+                      note,
+                    })
+                  }
+                >
+                  ✓ Paid (QR)
+                </button>
+                <button
+                  type="button"
+                  className={`button secondary${partialOpen ? " is-selected" : ""}`}
+                  disabled={busy}
+                  onClick={() => setPartialOpen((v) => !v)}
+                >
+                  ◑ Partial Payment
+                </button>
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    onConfirm(inv.id, {
+                      status: "paid",
+                      method: "manual",
+                      confirmedWithoutSlip: true,
+                      note,
+                    })
+                  }
+                >
+                  💵 Cash / Manual
+                </button>
+              </>
+            )}
+          </div>
+
+          {!paid && partialOpen && (
+            <div className="desk-partial-row">
+              <label className="desk-partial-field">
+                <span>Paid amount (optional)</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={partialAmt}
+                  placeholder={`e.g. ${Math.round(inv.total / 2)}`}
+                  onChange={(e) => {
+                    setPartialAmt(e.target.value);
+                    if (partialError) setPartialError(null);
+                  }}
+                />
+              </label>
+              <button type="button" className="button" disabled={busy} onClick={submitPartial}>
+                Save Partial Payment
+              </button>
+              {partialError && <span className="error">{partialError}</span>}
+            </div>
+          )}
+
+          <div className="desk-note-row">
+            <label className="desk-note-field">
+              <span className="sr-only">Payment note</span>
+              <input
+                type="text"
+                className="desk-note-input"
+                value={note}
+                maxLength={1000}
+                placeholder="Note (e.g. partial transfer, paid cash at table, bank ref…)"
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={busy || !noteDirty}
+              onClick={() => onSaveNote(inv.id, note)}
+            >
+              Save note
             </button>
           </div>
         </div>
-      )}
+      </div>
 
       <ul className="stack">
         {inv.lines.map((l) => {
@@ -531,32 +720,6 @@ function InvoiceRow(props: {
       {pdfWarning && <p className="banner warn">{pdfWarning}</p>}
       {desk && <p className="banner">{desk}</p>}
       <div className="row">
-        {!paid && !inv.hasPayslip && (
-          <>
-            <label>
-              Method
-              <select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
-                <option value="cash">Cash</option>
-                <option value="bank_transfer">Bank transfer</option>
-                <option value="promptpay">PromptPay</option>
-              </select>
-            </label>
-            {needsSlipCheck && (
-              <label className="line-row">
-                <input type="checkbox" checked={withoutSlip} onChange={(e) => setWithoutSlip(e.target.checked)} />
-                I checked the transfer arrived (no payslip)
-              </label>
-            )}
-            <button
-              type="button"
-              className="button"
-              disabled={busy || (needsSlipCheck && !withoutSlip)}
-              onClick={() => onConfirm(inv.id, method, needsSlipCheck && withoutSlip)}
-            >
-              Confirm payment received{hasVouchers && inv.guestEmail ? " & email vouchers" : ""}
-            </button>
-          </>
-        )}
         {paid && hasVouchers && inv.guestEmail && (
           <button type="button" className="button secondary" disabled={busy} onClick={() => onSendEmail(inv.id)}>
             {inv.vouchersEmailedAt ? "Resend email" : "Send email"}
@@ -581,7 +744,8 @@ export function InvoicesCard(props: {
   timezone?: string;
   eventCode: string;
   onRefresh: () => void;
-  onConfirm: (id: string, method: PaymentMethod, confirmedWithoutSlip: boolean) => void;
+  onConfirm: (id: string, opts: ConfirmPaymentOptions) => void;
+  onSaveNote: (id: string, note: string) => void;
   onHandover: (id: string, itemId: string, handedOver: boolean) => Promise<void>;
   onSendEmail: (id: string) => void;
 }) {
@@ -597,6 +761,7 @@ export function InvoicesCard(props: {
   }, [invoices]);
 
   const slipReviewCount = invoices.filter((i) => i.status === "payslip_uploaded").length;
+  const partialCount = invoices.filter((i) => i.status === "partial").length;
   const unpaidCount = invoices.filter((i) => i.status === "unpaid").length;
   const paidCount = invoices.filter((i) => i.status === "paid").length;
   const shown = filterDeskInvoices(invoices, statusFilter, filter);
@@ -614,7 +779,7 @@ export function InvoicesCard(props: {
       </div>
       <p className="muted">
         One combined invoice per guest (won auction lots + school building Gewerke + donations).
-        Inspect uploaded slips and confirm payment in one click.
+        Inspect uploaded slips right beside Paid (QR), Partial Payment, and Cash / Manual actions.
       </p>
       {slipReviewCount > 0 && statusFilter !== "slip_review" && (
         <div className="banner desk-slip-alert">
@@ -651,6 +816,15 @@ export function InvoicesCard(props: {
             <button
               type="button"
               role="tab"
+              aria-selected={statusFilter === "partial"}
+              className={`desk-filter-btn${statusFilter === "partial" ? " is-active" : ""}`}
+              onClick={() => setStatusFilter("partial")}
+            >
+              Partial ({partialCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={statusFilter === "unpaid"}
               className={`desk-filter-btn${statusFilter === "unpaid" ? " is-active" : ""}`}
               onClick={() => setStatusFilter("unpaid")}
@@ -669,7 +843,7 @@ export function InvoicesCard(props: {
           </div>
           <label>
             Find guest
-            <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Name, email or phone" />
+            <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Name, ref (FL-042), email, phone or note" />
           </label>
         </>
       )}
@@ -687,6 +861,7 @@ export function InvoicesCard(props: {
           eventCode={props.eventCode}
           onPreviewSlip={setPreviewInv}
           onConfirm={props.onConfirm}
+          onSaveNote={props.onSaveNote}
           onHandover={props.onHandover}
           onSendEmail={props.onSendEmail}
         />

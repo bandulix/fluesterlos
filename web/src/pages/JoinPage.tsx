@@ -302,8 +302,8 @@ export function JoinPage() {
           </button>
         </form>
         {error && <p className="g-error" role="alert">{error}</p>}
+        <p className="g-checkout-note g-small">{t("join.payNote")}</p>
         <p className="g-muted g-small g-center">🔒 {t("join.privacy")}</p>
-        <p className="g-muted g-small g-center">{t("join.payNote")}</p>
       </div>
       <BrandFooter variant="guest" />
     </section>

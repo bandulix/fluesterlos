@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { assetUrl, LiveItem } from "../lib/api";
 import { Currency, formatAmount } from "../lib/money";
-import { canStepDown, canStepUp, effectiveAmount, formatRemaining, ItemStatus, lotFace } from "../lib/bidLogic";
+import { canStepDown, canStepUp, effectiveAmount, formatRemaining, ItemStatus, lotFace, minNextBid, quickBidChips } from "../lib/bidLogic";
 import { relativeAgo, ringState } from "../lib/p2";
 import { dedupeDescription } from "../lib/text";
 import { plural, t } from "../i18n";
@@ -210,6 +210,26 @@ function ItemCardImpl({
                 {busy ? t("bid.sending") : !open ? t("bid.notOpen") : t("bid.button", { amount: fmt(amount) })}
               </button>
             </div>
+            {open && (() => {
+              const qChips = quickBidChips(minNextBid(it), ccy);
+              return qChips.length > 0 ? (
+                <div className="g-item-quick-bids" role="group" aria-label={t("bid.quickLabel")}>
+                  {qChips.map((chip) => (
+                    <button
+                      key={`${chip.kind}-${chip.amount}`}
+                      type="button"
+                      className={`g-quick-bid-chip${chip.kind === "min" ? " is-min" : ""}`}
+                      disabled={busy}
+                      onClick={() => onBid(it, chip.amount)}
+                    >
+                      {chip.kind === "min"
+                        ? t("bid.quickMin", { amount: fmt(chip.amount) })
+                        : `${t("bid.quickPlus", { delta: fmt(chip.delta) })} (${fmt(chip.amount)})`}
+                    </button>
+                  ))}
+                </div>
+              ) : null;
+            })()}
           </div>
         )}
         {open && myMax == null && onEditMax && (

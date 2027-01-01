@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { pool } from "./db.js";
 import { auctionStatus, money, parseCurrency } from "./auction.js";
-import { getGuestInvoice } from "./invoices.js";
+import { formatParticipantRef, getGuestInvoice } from "./invoices.js";
 import { promptPayPayload } from "./promptpay.js";
 import { saveUpload } from "./storage.js";
 import { guestFromRequest } from "./guestAuth.js";
@@ -100,11 +100,24 @@ export function registerInvoiceGuestRoutes(
           settings: donationSettings,
         })
       : null;
+    const participantRef = formatParticipantRef(
+      (data.invoice.guest_no as number | null | undefined) ?? guest.guest_no,
+      data.invoice.id,
+    );
+    const paidAmount =
+      data.invoice.paid_amount != null
+        ? money(data.invoice.paid_amount)
+        : data.invoice.status === "paid"
+          ? total
+          : null;
     return {
       event: { id: event.id, code: event.code, title: event.title, status, currency },
       invoice: {
         id: data.invoice.id,
+        participantRef,
         total,
+        paidAmount,
+        paymentNote: (data.invoice.payment_note as string | null) ?? "",
         status: data.invoice.status,
         hasPayslip: Boolean(data.invoice.payslip_path),
         paidAt: data.invoice.paid_at ? new Date(data.invoice.paid_at).toISOString() : null,
@@ -153,6 +166,8 @@ export function registerInvoiceGuestRoutes(
         payeeName: settings.payee_name ?? "",
         promptpayId: settings.promptpay_id ?? "",
         promptpayPayload: promptpayPayloadStr,
+        staticQrOnly: true,
+        participantRef,
         hasHostQrImage: Boolean(settings.qr_image_path),
         hostQrImageUrl: settings.qr_image_path
           ? `/api/events/${event.code}/payment-qr-image`
@@ -181,9 +196,12 @@ export function registerInvoiceGuestRoutes(
     if (!uploaded) return reply.code(400).send({ error: "Payslip file required" });
     const rel = await saveUpload("payslips", uploaded.filename, uploaded.buffer, data.invoice.id);
     await pool.query(
-      `UPDATE invoices SET payslip_path = $1, status = 'payslip_uploaded' WHERE id = $2 AND status != 'paid'`,
+      `UPDATE invoices
+       SET payslip_path = $1,
+           status = CASE WHEN status = 'partial' THEN 'partial' ELSE 'payslip_uploaded' END
+       WHERE id = $2 AND status != 'paid'`,
       [rel, data.invoice.id],
     );
-    return { ok: true, status: "payslip_uploaded" };
+    return { ok: true, status: data.invoice.status === "partial" ? "partial" : "payslip_uploaded" };
   });
 }

@@ -17,8 +17,19 @@ import {
 import { GuestHeader } from "../guest/GuestHeader";
 import { GuestMenu } from "../guest/GuestMenu";
 import { BrandFooter } from "../components/BrandFooter";
+import { MyTotalBar } from "../components/MyTotalBar";
+import { useBottomBarSpace } from "../guest/useBottomBarSpace";
 import { useNow } from "../guest/useNow";
 import "../guest/guest.css";
+
+function ProjectsBottomStack({ children }: { children: React.ReactNode }) {
+  const ref = useBottomBarSpace<HTMLDivElement>();
+  return (
+    <div ref={ref} className="g-bottom-stack">
+      {children}
+    </div>
+  );
+}
 
 export function ProjectsPage() {
   const { code = "" } = useParams();
@@ -44,6 +55,7 @@ export function ProjectsPage() {
   const [named, setNamed] = useState(false);
   const [publicName, setPublicName] = useState("");
   const [showAmount, setShowAmount] = useState(false);
+  const [me, setMe] = useState<GuestMe | null>(null);
   const [guestName, setGuestName] = useState("");
   const [guestEmail, setGuestEmail] = useState<string | null>(null);
   const token = getGuestToken(code);
@@ -52,6 +64,7 @@ export function ProjectsPage() {
     if (!token) return;
     api<GuestMe>(`/api/events/${code}/me`, {}, token)
       .then((res) => {
+        setMe(res);
         const guest = res.guest;
         if (!guest) return;
         setGuestName(guest.name || "");
@@ -128,6 +141,9 @@ export function ProjectsPage() {
         token,
       );
       setMine((prev) => ({ ...prev, [gewerk.id]: (prev[gewerk.id] ?? 0) + res.pledge.amount }));
+      api<GuestMe>(`/api/events/${code}/me`, {}, token)
+        .then((freshMe) => setMe(freshMe))
+        .catch(() => undefined);
       const updatedProject = res.live?.projects?.[0];
       const fallbackProgress = project
         ? tradeProgress(project.target, project.raised + res.pledge.amount)
@@ -166,9 +182,10 @@ export function ProjectsPage() {
   }
 
   const hasMyPledges = Object.values(mine).some((v) => v > 0);
+  const showTotalBar = Boolean(token && me?.guest && !gewerk);
 
   return (
-    <section className={`g-page g-board${next && !gewerk ? " has-dock" : ""}`}>
+    <section className={`g-page g-board${next && !gewerk ? " has-dock" : ""}${showTotalBar ? " has-total-bar" : ""}`}>
       <GuestHeader
         title={live.event.title}
         status={live.event.status}
@@ -204,6 +221,9 @@ export function ProjectsPage() {
             <span className="g-offer-sub">{t("offers.schoolSub")}</span>
           </div>
         </nav>
+        {live.event.status !== "closed" && (
+          <p className="g-checkout-note">{t("checkout.earlyNote")}</p>
+        )}
         {celebration && (
           <div className="g-celebrate-banner" role="status" aria-live="polite">
             <div className="g-celebrate-head">
@@ -327,6 +347,7 @@ export function ProjectsPage() {
                   <span className="g-funded-badge">✓ {t("project.fullyFunded")}</span>
                   <span>{t("project.fundedAlready")}</span>
                 </div>
+                <p className="g-checkout-note g-small">{t("checkout.earlyNote")}</p>
                 <div className="g-sheet-actions">
                   <button type="button" className="g-primary g-pledge-disabled" disabled aria-disabled="true">
                     {t("project.pledgesClosed")}
@@ -377,6 +398,7 @@ export function ProjectsPage() {
                   onPublicName={setPublicName}
                   onShowAmount={setShowAmount}
                 />
+                <p className="g-checkout-note g-small">{t("checkout.earlyNote")}</p>
                 <div className="g-sheet-actions">
                   {hasValidAmount && !isCompleteSelected ? (
                     <button type="submit" className="g-primary" disabled={busy}>
@@ -400,21 +422,36 @@ export function ProjectsPage() {
           </form>
         </div>
       )}
-      {next && !gewerk && (
-        <div className="g-pledge-dock">
-          <button
-            type="button"
-            className="g-primary"
-            onClick={() => {
-              setOpenId(next.id);
-              setFormError(null);
-              setNote(null);
-              setAmount("");
-            }}
-          >
-            {t("project.giveNext", { title: seedText(next.copyKey, "title", next.title) })}
-          </button>
-        </div>
+      {(showTotalBar || (next && !gewerk)) && (
+        <ProjectsBottomStack>
+          {showTotalBar && me && (
+            <MyTotalBar
+              stacked
+              live={live}
+              me={me}
+              ccy={ccy}
+              eventStatus={live.event.status}
+              invoiceHref={`/e/${code}/invoice`}
+              overrideProjectPledges={mine}
+            />
+          )}
+          {next && !gewerk && (
+            <div className="g-pledge-dock is-stacked">
+              <button
+                type="button"
+                className="g-primary"
+                onClick={() => {
+                  setOpenId(next.id);
+                  setFormError(null);
+                  setNote(null);
+                  setAmount("");
+                }}
+              >
+                {t("project.giveNext", { title: seedText(next.copyKey, "title", next.title) })}
+              </button>
+            </div>
+          )}
+        </ProjectsBottomStack>
       )}
     </section>
   );

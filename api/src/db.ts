@@ -479,5 +479,15 @@ export async function migrate() {
       accepted_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+
+    -- Feature Cycle 3: fast admin payment statuses (Paid QR / Partial / Cash-Manual) + note.
+    ALTER TABLE invoices DROP CONSTRAINT IF EXISTS invoices_status_check;
+    ALTER TABLE invoices ADD CONSTRAINT invoices_status_check
+      CHECK (status IN ('unpaid', 'payslip_uploaded', 'partial', 'paid'));
+    ALTER TABLE invoices DROP CONSTRAINT IF EXISTS invoices_payment_method_check;
+    ALTER TABLE invoices ADD CONSTRAINT invoices_payment_method_check
+      CHECK (payment_method IS NULL OR payment_method IN ('cash', 'bank_transfer', 'promptpay', 'qr', 'manual'));
+    ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(12,2);
+    ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_note TEXT NOT NULL DEFAULT '';
   `);
 }

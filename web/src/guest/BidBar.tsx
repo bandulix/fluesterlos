@@ -1,33 +1,62 @@
 import { FormEvent, useState } from "react";
 import { t } from "../i18n";
+import { quickBidChips } from "../lib/bidLogic";
 import { formatAmount, type Currency } from "../lib/money";
 import { customBidAmount } from "../lib/p2";
 import { useBottomBarSpace } from "./useBottomBarSpace";
 
-/** Sticky custom amount and Bid for the live lot. Reserves its own height so it does not cover the list. */
+/** Sticky quick-bid chips + custom amount and Bid for the live lot. Reserves its own height so it does not cover the list. */
 export function BidBar({
   title,
   min,
   ccy,
   busy,
   onBid,
+  stacked = false,
 }: {
   title: string;
   min: number;
   ccy: Currency;
   busy: boolean;
   onBid: (amount: number) => void;
+  stacked?: boolean;
 }) {
   const ref = useBottomBarSpace<HTMLFormElement>();
   const [raw, setRaw] = useState("");
   const parsed = raw.trim() === "" ? ({ ok: true, amount: min } as const) : customBidAmount(raw, min);
+  const chips = quickBidChips(min, ccy);
+
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (parsed.ok) onBid(parsed.amount);
+    if (parsed.ok) {
+      onBid(parsed.amount);
+      setRaw("");
+    }
   }
+
   return (
-    <form ref={ref} className="g-bidbar" onSubmit={submit}>
+    <form ref={stacked ? undefined : ref} className={`g-bidbar${stacked ? " is-stacked" : ""}`} onSubmit={submit}>
       <p className="g-bidbar-title">{title}</p>
+      {chips.length > 0 && (
+        <div className="g-bidbar-chips" role="group" aria-label={t("bid.quickLabel")}>
+          {chips.map((chip) => (
+            <button
+              key={`${chip.kind}-${chip.amount}`}
+              type="button"
+              className={`g-quick-bid-chip${chip.kind === "min" ? " is-min" : ""}`}
+              disabled={busy}
+              onClick={() => {
+                setRaw("");
+                onBid(chip.amount);
+              }}
+            >
+              {chip.kind === "min"
+                ? t("bid.quickMin", { amount: formatAmount(chip.amount, ccy) })
+                : `${t("bid.quickPlus", { delta: formatAmount(chip.delta, ccy) })} · ${formatAmount(chip.amount, ccy)}`}
+            </button>
+          ))}
+        </div>
+      )}
       <label className="g-sr" htmlFor="g-custom-bid">{t("bar.custom")}</label>
       <input
         id="g-custom-bid"

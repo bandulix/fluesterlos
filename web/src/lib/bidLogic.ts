@@ -1,4 +1,32 @@
 import type { GuestMe, LiveItem } from "./api";
+import type { Currency } from "./money";
+
+export type QuickBidChip = {
+  kind: "min" | "plus";
+  amount: number;
+  delta: number;
+};
+
+const QUICK_BID_INCREMENTS: Record<Currency, [number, number]> = {
+  THB: [500, 1000],
+  EUR: [20, 50],
+  USD: [20, 50],
+};
+
+/**
+ * 1-tap quick-bid chips for Typ A lots: minimum next bid (`minNext`), plus two
+ * currency-appropriate increments (e.g. +500 / +1,000 for THB, +20 / +50 for EUR/USD).
+ */
+export function quickBidChips(minNext: number, currency: Currency = "THB"): QuickBidChip[] {
+  const base = Math.round(Math.max(0, minNext) * 100) / 100;
+  if (!(base > 0)) return [];
+  const [step1, step2] = QUICK_BID_INCREMENTS[currency] ?? QUICK_BID_INCREMENTS.THB;
+  return [
+    { kind: "min", amount: base, delta: 0 },
+    { kind: "plus", amount: Math.round((base + step1) * 100) / 100, delta: step1 },
+    { kind: "plus", amount: Math.round((base + step2) * 100) / 100, delta: step2 },
+  ];
+}
 
 export type ItemStatus = "winning" | "outbid" | null;
 export type FilterKey = "all" | "mine" | "winning" | "outbid" | "watching";

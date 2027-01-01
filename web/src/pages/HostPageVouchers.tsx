@@ -30,13 +30,13 @@ import { HelpDeskCard } from "./HostHelpDesk";
 import { HostEventCard, RunAction } from "./HostEventCard";
 import {
   afterPaidMessage,
+  ConfirmPaymentOptions,
   emailStatusText,
   EmailStatus,
   HostInvoice,
   HostSettings,
   InvoicesCard,
   InvoiceSummary,
-  PaymentMethod,
   DonationChannelsCard,
   PaymentSettingsCard,
   uploadHostQr,
@@ -66,7 +66,15 @@ const emptyItem = (): DraftItem => ({
   sponsorLogo: null,
 });
 
-type EmailResult = { ok: boolean; alreadyPaid?: boolean; emailStatus?: EmailStatus; emailed?: number };
+type EmailResult = {
+  ok: boolean;
+  status?: "paid" | "partial";
+  alreadyPaid?: boolean;
+  paidAmount?: number | null;
+  paymentNote?: string;
+  emailStatus?: EmailStatus;
+  emailed?: number;
+};
 
 export function HostPage() {
   const { auth, refreshAuth } = useHostAuth();
@@ -413,14 +421,29 @@ export function HostPage() {
     }
   }
 
-  function onConfirmPayment(invoiceId: string, method: PaymentMethod, confirmedWithoutSlip: boolean) {
+  function onConfirmPayment(invoiceId: string, opts: ConfirmPaymentOptions) {
     return invoiceAction(async () => {
       const res = await api<EmailResult>(`/api/host/invoices/${invoiceId}/confirm-payment`, {
         method: "POST",
-        body: JSON.stringify({ method, confirmedWithoutSlip }),
+        body: JSON.stringify(opts),
       });
+      if (res.status === "partial") {
+        const inv = invoices.find((i) => i.id === invoiceId);
+        const who = inv?.guestName ? `${inv.guestName}: ` : "";
+        return `${who}partial payment recorded.`;
+      }
       if (res.alreadyPaid) return "Already paid.";
       return afterPaidMessage(invoices.find((i) => i.id === invoiceId), res.emailStatus, res.emailed);
+    });
+  }
+
+  function onSavePaymentNote(invoiceId: string, noteText: string) {
+    return invoiceAction(async () => {
+      await api(`/api/host/invoices/${invoiceId}/note`, {
+        method: "PATCH",
+        body: JSON.stringify({ note: noteText }),
+      });
+      return "Payment note saved.";
     });
   }
 
@@ -642,6 +665,7 @@ export function HostPage() {
           eventCode={live.event.code}
           onRefresh={() => loadInvoices(live.event.code).catch((err) => setError((err as Error).message))}
           onConfirm={onConfirmPayment}
+          onSaveNote={onSavePaymentNote}
           onHandover={onHandover}
           onSendEmail={onSendEmail}
         />

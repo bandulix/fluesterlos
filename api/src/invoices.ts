@@ -4,7 +4,22 @@ import { readDataFile } from "./storage.js";
 import { sendMail, smtpConfigured } from "./mail.js";
 import { routeForGuest } from "./donationRoute.js";
 
-export type InvoiceStatus = "unpaid" | "payslip_uploaded" | "paid";
+export type InvoiceStatus = "unpaid" | "payslip_uploaded" | "partial" | "paid";
+
+/** Format a participant reference ID like "FL-042" from guestNo (or invoice id fallback). */
+export function formatParticipantRef(
+  guestNo: number | null | undefined,
+  invoiceId?: string | null,
+): string {
+  if (typeof guestNo === "number" && Number.isFinite(guestNo) && guestNo > 0) {
+    return `FL-${String(Math.floor(guestNo)).padStart(3, "0")}`;
+  }
+  const tail = String(invoiceId ?? "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(0, 6)
+    .toUpperCase();
+  return tail ? `FL-${tail}` : "FL-000";
+}
 
 function httpError(statusCode: number, message: string) {
   return Object.assign(new Error(message), { statusCode });
@@ -122,7 +137,7 @@ export async function ensureInvoicesForEvent(eventId: string) {
 
     await client.query(
       `DELETE FROM invoices
-       WHERE event_id = $1 AND status <> 'paid' AND NOT (guest_id = ANY($2::uuid[]))`,
+       WHERE event_id = $1 AND status NOT IN ('paid', 'partial') AND NOT (guest_id = ANY($2::uuid[]))`,
       [eventId, [...byGuest.keys()]],
     );
 
@@ -140,7 +155,7 @@ export async function ensureInvoicesForEvent(eventId: string) {
         await client.query(
           `UPDATE invoices SET total = $1, lots_total = $2, donations_total = $3, gewerke_total = $4,
              receipt_name = COALESCE(invoices.receipt_name, (SELECT receipt_name FROM guests WHERE id = $5)),
-             status = CASE WHEN status = 'payslip_uploaded' THEN status ELSE 'unpaid' END
+             status = CASE WHEN status IN ('payslip_uploaded', 'partial') THEN status ELSE 'unpaid' END
            WHERE id = $6`,
           [total, lotsTotal, donationsTotal, gewerkeTotal, guestId, invoiceId],
         );
@@ -192,8 +207,8 @@ export async function ensureInvoicesForEvent(eventId: string) {
   }
 }
 
-export type PaymentMethod = "cash" | "bank_transfer" | "promptpay";
-export const PAYMENT_METHODS: PaymentMethod[] = ["cash", "bank_transfer", "promptpay"];
+export type PaymentMethod = "cash" | "bank_transfer" | "promptpay" | "qr" | "manual";
+export const PAYMENT_METHODS: PaymentMethod[] = ["cash", "bank_transfer", "promptpay", "qr", "manual"];
 
 const LINE_SELECT = `
   SELECT il.item_id, il.amount, il.handed_over_at, il.handed_over_by,
@@ -254,7 +269,7 @@ export async function getGuestInvoice(eventId: string, guestId: string) {
   await ensureInvoicesForEvent(eventId);
   const inv = await pool.query(
     `SELECT inv.*, g.name AS guest_name, g.first_name AS guest_first_name, g.surname AS guest_surname,
-            g.email AS guest_email, g.phone AS guest_phone
+            g.email AS guest_email, g.phone AS guest_phone, g.guest_no AS guest_no
      FROM invoices inv
      JOIN guests g ON g.id = inv.guest_id
      WHERE inv.event_id = $1 AND inv.guest_id = $2`,
@@ -275,12 +290,12 @@ export async function listEventInvoices(eventId: string) {
   await ensureInvoicesForEvent(eventId);
   const { rows } = await pool.query(
     `SELECT inv.*, g.name AS guest_name, g.first_name AS guest_first_name, g.surname AS guest_surname,
-            g.email AS guest_email, g.phone AS guest_phone
+            g.email AS guest_email, g.phone AS guest_phone, g.guest_no AS guest_no
      FROM invoices inv
      JOIN guests g ON g.id = inv.guest_id
      WHERE inv.event_id = $1
      ORDER BY
-       CASE inv.status WHEN 'payslip_uploaded' THEN 0 WHEN 'unpaid' THEN 1 ELSE 2 END,
+       CASE inv.status WHEN 'payslip_uploaded' THEN 0 WHEN 'partial' THEN 1 WHEN 'unpaid' THEN 2 ELSE 3 END,
        lower(g.name)`,
     [eventId],
   );
@@ -300,7 +315,7 @@ export async function listEventInvoices(eventId: string) {
 async function loadInvoice(invoiceId: string) {
   const { rows } = await pool.query(
     `SELECT inv.*, g.name AS guest_name, g.first_name AS guest_first_name, g.surname AS guest_surname,
-            g.email AS guest_email, g.phone AS guest_phone,
+            g.email AS guest_email, g.phone AS guest_phone, g.guest_no AS guest_no,
             e.title AS event_title, e.currency
      FROM invoices inv
      JOIN guests g ON g.id = inv.guest_id
@@ -313,30 +328,93 @@ async function loadInvoice(invoiceId: string) {
 }
 
 /**
- * Payment desk: mark an invoice paid with a method. Cash needs no payslip; bank transfer and
- * PromptPay need the guest's payslip, or the host explicitly confirming they checked the
- * transfer themselves (confirmedWithoutSlip).
+ * Payment desk: mark an invoice paid or partially paid with a method and optional note.
+ * Cash / manual needs no payslip; bank transfer / PromptPay / QR need the guest's payslip,
+ * or the host explicitly confirming they checked the transfer themselves (confirmedWithoutSlip).
  */
 export async function markInvoicePaid(
   invoiceId: string,
-  opts: { method: PaymentMethod; confirmedWithoutSlip?: boolean; hostEmail?: string },
+  opts: {
+    status?: "paid" | "partial";
+    method: PaymentMethod;
+    confirmedWithoutSlip?: boolean;
+    paidAmount?: number | null;
+    note?: string | null;
+    hostEmail?: string;
+  },
 ) {
   const pre = await loadInvoice(invoiceId);
   await assertEventClosed(pre.event_id);
+  const targetStatus = opts.status ?? "paid";
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const { rows } = await client.query("SELECT * FROM invoices WHERE id = $1 FOR UPDATE", [invoiceId]);
     const invoice = rows[0];
+    const total = money(invoice.total);
+    const hasNoteInput = opts.note !== undefined;
+    const cleanNote = hasNoteInput
+      ? String(opts.note ?? "").trim().slice(0, 1000)
+      : String(invoice.payment_note ?? "");
+
     if (invoice.status === "paid") {
+      if (hasNoteInput && targetStatus === "paid") {
+        await client.query("UPDATE invoices SET payment_note = $2 WHERE id = $1", [invoiceId, cleanNote]);
+      }
       await client.query("COMMIT");
-      return { alreadyPaid: true };
+      return {
+        alreadyPaid: true,
+        status: "paid" as const,
+        paidAmount: invoice.paid_amount != null ? money(invoice.paid_amount) : total,
+        paymentNote: cleanNote,
+      };
     }
-    if (opts.method !== "cash" && !invoice.payslip_path && !opts.confirmedWithoutSlip) {
+
+    if (targetStatus === "partial") {
+      let nextPaidAmount: number | null =
+        invoice.paid_amount != null ? money(invoice.paid_amount) : null;
+      if (opts.paidAmount !== undefined) {
+        if (opts.paidAmount === null) {
+          nextPaidAmount = null;
+        } else {
+          const parsedAmt = money(opts.paidAmount);
+          if (!(parsedAmt > 0)) {
+            await client.query("ROLLBACK");
+            throw httpError(400, "Partial payment amount must be greater than 0");
+          }
+          if (parsedAmt > total + 0.001) {
+            await client.query("ROLLBACK");
+            throw httpError(400, "Partial payment amount cannot exceed the invoice total");
+          }
+          nextPaidAmount = parsedAmt;
+        }
+      }
+      await client.query(
+        `UPDATE invoices SET status = 'partial',
+           payment_method = $2, paid_by = $3,
+           paid_amount = $4, payment_note = $5
+         WHERE id = $1`,
+        [invoiceId, opts.method, opts.hostEmail ?? null, nextPaidAmount, cleanNote],
+      );
+      await client.query("COMMIT");
+      return {
+        alreadyPaid: false,
+        status: "partial" as const,
+        paidAmount: nextPaidAmount,
+        paymentNote: cleanNote,
+      };
+    }
+
+    if (
+      opts.method !== "cash" &&
+      opts.method !== "manual" &&
+      !invoice.payslip_path &&
+      !opts.confirmedWithoutSlip
+    ) {
       await client.query("ROLLBACK");
       throw httpError(
         409,
-        "No payslip uploaded — for bank transfer / PromptPay confirm that you checked the transfer, or choose cash",
+        "No payslip uploaded — for bank transfer / PromptPay / QR confirm that you checked the transfer, or choose cash / manual",
       );
     }
     const donationsTotal = money(invoice.donations_total ?? 0);
@@ -344,9 +422,18 @@ export async function markInvoicePaid(
     await client.query(
       `UPDATE invoices SET status = 'paid', paid_at = COALESCE(paid_at, now()),
          payment_method = $2, paid_by = $3,
-         donation_channel = $4, donation_channel_source = $5
+         paid_amount = $4, payment_note = $5,
+         donation_channel = $6, donation_channel_source = $7
        WHERE id = $1`,
-      [invoiceId, opts.method, opts.hostEmail ?? null, route?.channel ?? null, route?.source ?? null],
+      [
+        invoiceId,
+        opts.method,
+        opts.hostEmail ?? null,
+        total,
+        cleanNote,
+        route?.channel ?? null,
+        route?.source ?? null,
+      ],
     );
     await client.query(
       `UPDATE project_pledges pl SET payment_status = 'paid'
@@ -356,13 +443,26 @@ export async function markInvoicePaid(
       [invoice.event_id, invoice.guest_id],
     );
     await client.query("COMMIT");
-    return { alreadyPaid: false };
+    return {
+      alreadyPaid: false,
+      status: "paid" as const,
+      paidAmount: total,
+      paymentNote: cleanNote,
+    };
   } catch (e) {
     try { await client.query("ROLLBACK"); } catch { /* */ }
     throw e;
   } finally {
     client.release();
   }
+}
+
+/** Persist or edit the admin payment note on an invoice without changing payment status. */
+export async function updateInvoicePaymentNote(invoiceId: string, note: string) {
+  await loadInvoice(invoiceId);
+  const cleanNote = String(note ?? "").trim().slice(0, 1000);
+  await pool.query("UPDATE invoices SET payment_note = $2 WHERE id = $1", [invoiceId, cleanNote]);
+  return { paymentNote: cleanNote };
 }
 
 export type EmailStatus =

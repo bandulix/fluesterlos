@@ -24,6 +24,8 @@ import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
 import { Toast, ToastMessage } from "../components/Toast";
 import { BrandFooter } from "../components/BrandFooter";
+import { MyTotalBar } from "../components/MyTotalBar";
+import { useBottomBarSpace } from "../guest/useBottomBarSpace";
 import { GuestHeader } from "../guest/GuestHeader";
 import { ItemCard } from "../guest/ItemCard";
 import { FilterChips } from "../guest/FilterChips";
@@ -49,6 +51,15 @@ function agoLabel(iso: string, now: number): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
   const ago = relativeAgo(s);
   return t(ago.key, ago.n != null ? { n: ago.n } : undefined);
+}
+
+function BottomStack({ children }: { children: React.ReactNode }) {
+  const ref = useBottomBarSpace<HTMLDivElement>();
+  return (
+    <div ref={ref} className="g-bottom-stack">
+      {children}
+    </div>
+  );
 }
 
 const nudgeKey = (code: string) => `fl_name_nudge_${code.toLowerCase()}`;
@@ -397,7 +408,7 @@ export function BidPage() {
   const outbidVisible = Boolean(outbidItem && eventStatus === "open");
 
   return (
-    <section className={`g-page g-board${showNudge ? " has-sheet" : ""}${toast ? " has-toast" : ""}`}>
+    <section className={`g-page g-board${showNudge ? " has-sheet" : ""}${toast ? " has-toast" : ""}${me?.guest ? " has-total-bar" : ""}`}>
       <GuestHeader
         title={live.event.title}
         status={eventStatus}
@@ -561,6 +572,10 @@ export function BidPage() {
             <span className="g-offer-sub">{t("offers.schoolSub")}</span>
           </Link>
         </nav>
+
+        {eventStatus !== "closed" && (
+          <p className="g-checkout-note">{t("checkout.earlyNote")}</p>
+        )}
 
         <div className="g-switch" role="tablist" aria-label={t("cat.label")}>
           <button type="button" role="tab" aria-selected={category === "auction"} className={category === "auction" ? "is-active" : ""} onClick={() => setCategory("auction")}>
@@ -764,18 +779,37 @@ export function BidPage() {
       </div>
 
       {eventStatus !== "closed" && !showNudge && <InstallHint hasBid={hasBid} suppressed={outbidVisible || toast != null} />}
-      {category === "auction" && eventStatus === "open" && !historyFor && !maxFor && (() => {
+      {(() => {
         const openItems = live.items.filter((it) => !it.closed);
-        const lot = openItems.find((it) => it.id === liveLot) ?? openItems[0];
-        if (!lot) return null;
+        const activeLot =
+          category === "auction" && eventStatus === "open" && !historyFor && !maxFor
+            ? (openItems.find((it) => it.id === liveLot) ?? openItems[0] ?? null)
+            : null;
+        const showTotalBar = Boolean(me?.guest && !historyFor && !maxFor);
+        if (!showTotalBar && !activeLot) return null;
         return (
-          <BidBar
-            title={lot.title}
-            min={minNextBid(lot)}
-            ccy={ccy}
-            busy={busyId === lot.id}
-            onBid={(amount) => onBid(lot, amount)}
-          />
+          <BottomStack>
+            {showTotalBar && me && (
+              <MyTotalBar
+                stacked
+                live={live}
+                me={me}
+                ccy={ccy}
+                eventStatus={eventStatus}
+                invoiceHref={owes ? `/e/${code}/invoice` : undefined}
+              />
+            )}
+            {activeLot && (
+              <BidBar
+                stacked
+                title={activeLot.title}
+                min={minNextBid(activeLot)}
+                ccy={ccy}
+                busy={busyId === activeLot.id}
+                onBid={(amount) => onBid(activeLot, amount)}
+              />
+            )}
+          </BottomStack>
         );
       })()}
       {historyFor && history && (
