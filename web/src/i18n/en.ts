@@ -4,7 +4,10 @@
  */
 export const en = {
   "app.loading": "Loading…",
-  "app.retrying": "Reconnecting…",
+  "app.retrying": "Retrying connection…",
+  "app.offline": "Offline — waiting for connection…",
+  "app.reconnectingBanner": "Connection lost — reconnecting…",
+  "app.retryNow": "Retry",
 
   // Join
   "join.kicker": "Silent auction",
@@ -471,6 +474,10 @@ export const en = {
   "project.supporterAnonymous": "Anonymous supporter",
   "project.supportersMore": "+{n} more",
   "project.pledgesClosed": "Fully funded — no further pledges needed",
+  "project.lockedBadge": "Locked",
+  "project.lockedByHost": "This trade is temporarily locked by the host.",
+  "project.pledgesLockedByHost": "Locked by host — pledges paused",
+  "project.sending": "Saving pledge…",
   "project.takeover": "Fund the rest",
   "project.takeoverCta": "Fund the rest {amount}",
   "project.partial": "Part of it",

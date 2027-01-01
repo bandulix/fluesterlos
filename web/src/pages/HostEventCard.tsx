@@ -76,6 +76,7 @@ export function HostEventCard(props: {
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmCancelBid, setConfirmCancelBid] = useState<string | null>(null);
   const [panel, setPanel] = useState<null | "import" | "media">(null);
   const [mediaIntro, setMediaIntro] = useState<string | undefined>();
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -187,6 +188,17 @@ export function HostEventCard(props: {
               `Closed “${title}”.`,
             );
           }}
+          onCancelBid={(bidId, summary) =>
+            void run(
+              async () => {
+                const res = await api<{ live: LivePayload }>(`/api/host/events/${code}/bids/${bidId}`, {
+                  method: "DELETE",
+                });
+                return res.live;
+              },
+              `Cancelled typo bid (${summary}).`,
+            )
+          }
           confirmClose={confirmClose}
           onCancelClose={() => setConfirmClose(false)}
           onCloseAuction={() => {
@@ -534,6 +546,55 @@ export function HostEventCard(props: {
                   setEditing(null);
                 }}
               />
+            )}
+            {it.bidHistory && it.bidHistory.length > 0 && (
+              <details className="host-item-bids">
+                <summary>Bids on this lot ({it.bidCount})</summary>
+                <ul className="host-bids-list">
+                  {it.bidHistory.map((b) => (
+                    <li key={b.id} className="host-bid-row">
+                      <span className="host-bid-info">
+                        <strong>{formatAmount(b.amount, ccy)}</strong> · {b.bidderName}
+                      </span>
+                      {confirmCancelBid === b.id ? (
+                        <span className="row">
+                          <button
+                            type="button"
+                            className="button danger"
+                            disabled={busy}
+                            onClick={async () => {
+                              setConfirmCancelBid(null);
+                              await run(
+                                async () => {
+                                  const res = await api<{ live: LivePayload }>(`/api/host/events/${code}/bids/${b.id}`, {
+                                    method: "DELETE",
+                                  });
+                                  return res.live;
+                                },
+                                `Cancelled typo bid (${formatAmount(b.amount, ccy)} on “${it.title}”).`,
+                              );
+                            }}
+                          >
+                            Yes, cancel bid
+                          </button>
+                          <button type="button" className="button secondary" onClick={() => setConfirmCancelBid(null)}>
+                            Keep
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="button secondary"
+                          disabled={busy}
+                          onClick={() => setConfirmCancelBid(b.id)}
+                        >
+                          Cancel typo bid
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
           </li>
         ))}

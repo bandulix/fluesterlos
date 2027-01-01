@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, clearGuestToken, getGuestToken, GuestMe, LiveItem, maskPhone, Need } from "../lib/api";
+import { api, apiIdempotent, clearGuestToken, createIdempotencyKey, getGuestToken, GuestMe, LiveItem, maskPhone, Need } from "../lib/api";
 import { joinPathWithDeepLink } from "../lib/joinLogic";
 import { pledgedNeedIds, pledgeTotal, raisedSplit, recognitionMoves } from "../lib/pledgeLogic";
 import { formatAmount, parseCurrency } from "../lib/money";
@@ -27,6 +27,7 @@ import { BrandFooter } from "../components/BrandFooter";
 import { MyTotalBar } from "../components/MyTotalBar";
 import { useBottomBarSpace } from "../guest/useBottomBarSpace";
 import { GuestHeader } from "../guest/GuestHeader";
+import { ConnectionBanner } from "../guest/ConnectionBanner";
 import { ItemCard } from "../guest/ItemCard";
 import { FilterChips } from "../guest/FilterChips";
 import { NameNudge } from "../guest/NameNudge";
@@ -73,11 +74,12 @@ export function BidPage() {
   const deepItemId = searchParams.get("item");
   const deepHandled = useRef<string | null>(null);
   const token = getGuestToken(code);
-  const { live, error, flashKey, lastBid, lastPledge, pledgeKey, extendedKey, clockOffsetMs } = useLive(code);
+  const { live, error, connectionState, refresh, flashKey, lastBid, lastPledge, pledgeKey, extendedKey, clockOffsetMs } = useLive(code);
   const now = useNow(clockOffsetMs);
   const [antiSnipeExtended, setAntiSnipeExtended] = useState(false);
   const [me, setMe] = useState<GuestMe | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, number>>({});
   const [filter, setFilter] = useState<FilterKey>("all");
   const [category, setCategory] = useState<"auction" | "donate" | "donors">("auction");
@@ -295,12 +297,26 @@ export function BidPage() {
   const onBid = useCallback(
     async (it: LiveItem, amount: number) => {
       const ccy = parseCurrency(live?.event.currency);
+      const idempotencyKey = createIdempotencyKey();
       setBusyId(it.id);
+      setRetryingId(null);
       try {
-        const res = await api<{ bidId?: string; undoSeconds?: number; outbid?: boolean; extended?: boolean; endsAt?: string }>(
+        const res = await apiIdempotent<{
+          bidId?: string;
+          undoSeconds?: number;
+          outbid?: boolean;
+          extended?: boolean;
+          endsAt?: string;
+          idempotentReplay?: boolean;
+        }>(
           `/api/events/${code}/bids`,
           { method: "POST", body: JSON.stringify({ itemId: it.id, amount }) },
-          token,
+          {
+            guestToken: token,
+            idempotencyKey,
+            maxRetries: 2,
+            onRetry: () => setRetryingId(it.id),
+          },
         );
         if (res.outbid) setOutbid(it.id);
         if (res.extended) setAntiSnipeExtended(true);
@@ -332,6 +348,7 @@ export function BidPage() {
         } else say((err as Error).message);
       } finally {
         setBusyId(null);
+        setRetryingId(null);
       }
     },
     [code, token, live?.event.currency, loadMe, outbid, undoBid, say],
@@ -431,6 +448,8 @@ export function BidPage() {
           ) : null
         }
       />
+
+      <ConnectionBanner state={connectionState} onRetry={() => void refresh()} />
 
       {(() => {
         const lost = live.items.find((it) => watched.includes(it.id) && statuses?.[it.id] === "outbid" && outbid !== it.id);
@@ -678,6 +697,7 @@ export function BidPage() {
                 eventStatus={eventStatus}
                 chosen={chosen[it.id]}
                 busy={busyId === it.id}
+                retrying={retryingId === it.id}
                 highlight={flashId === it.id}
                 notice={notice?.id === it.id ? notice.text : null}
                 leadAgo={ago}
@@ -806,6 +826,7 @@ export function BidPage() {
                 min={minNextBid(activeLot)}
                 ccy={ccy}
                 busy={busyId === activeLot.id}
+                retrying={retryingId === activeLot.id}
                 onBid={(amount) => onBid(activeLot, amount)}
               />
             )}

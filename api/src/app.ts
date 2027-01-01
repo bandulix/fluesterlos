@@ -148,7 +148,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
       historyByItem.set(itemId, list);
     }
     const recentRes = await pool.query(
-      `SELECT b.amount, b.created_at, b.item_id, i.title AS item_title,
+      `SELECT b.id, b.amount, b.created_at, b.item_id, i.title AS item_title,
               g.name AS guest_name, g.display_name AS guest_display_name, g.guest_no
        FROM bids b
        JOIN items i ON i.id = b.item_id
@@ -250,6 +250,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
         itemsWithBids: items.filter((it) => it.bidCount > 0).length,
       },
       recentBids: recentRes.rows.map((r) => ({
+        id: r.id as string,
         amount: money(r.amount),
         createdAt: new Date(r.created_at).toISOString(),
         itemId: r.item_id as string,

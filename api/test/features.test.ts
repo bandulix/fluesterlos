@@ -10,6 +10,7 @@ import {
   shouldTriggerAntiSniping,
 } from "../src/auction.js";
 import { registerRestRoutes } from "../src/rest.js";
+import { registerEventControlRoutes } from "../src/eventControls.js";
 import { registerProjectRoutes } from "../src/projectRoutes.js";
 import { presentSupporters, type GiftRow } from "../src/projects.js";
 import { resolveGuestJoinTarget, validateGuestJoinInput } from "../src/guestAuth.js";
@@ -1327,6 +1328,486 @@ describe("Feature Cycle 3: Static QR consolidated checkout & fast admin payment 
       expect(state.payment_note).toBe("Settled in full via QR ref FL-042");
     } finally {
       poolQuerySpy.mockRestore();
+      poolConnectSpy.mockRestore();
+      await app.close();
+    }
+  });
+});
+
+describe("Feature Cycle 4: Idempotency keys, typo bid cancellation & manual Gewerk lock (unit)", () => {
+  it("replays bid with same Idempotency-Key (200 OK, idempotentReplay: true) without double-bidding", async () => {
+    const eventId = "11111111-1111-4111-8111-111111111111";
+    const itemId = "22222222-2222-4222-8222-222222222222";
+    const guestId = "33333333-3333-4333-8333-333333333333";
+    const startsAt = new Date(Date.now() - 60_000);
+    const endsAt = new Date(Date.now() + 3_600_000);
+
+    const storedBids: Array<{
+      id: string;
+      event_id: string;
+      item_id: string;
+      guest_id: string;
+      amount: number;
+      idempotency_key: string | null;
+      created_at: Date;
+    }> = [];
+
+    const app = Fastify({ logger: false });
+    registerRestRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) =>
+        code === "gala26"
+          ? { id: eventId, code: "gala26", title: "Gala 2026", starts_at: startsAt, ends_at: endsAt, currency: "THB" }
+          : undefined,
+      buildLivePayload: async () => ({
+        event: { id: eventId, code: "gala26", status: "open", endsAt: endsAt.toISOString() },
+        items: [
+          {
+            id: itemId,
+            highBid: storedBids.length ? Math.max(...storedBids.map((b) => b.amount)) : 1000,
+            bidCount: storedBids.length,
+          },
+        ],
+      }),
+      requireHost: async () => ({ id: "host-1", email: "host@example.org", role: "owner" as const }),
+    });
+    await app.ready();
+
+    const poolQuerySpy = vi.spyOn(pool, "query").mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (sql.includes("FROM guests WHERE token = $1") && params?.[0] === "tok-anna") {
+        return { rows: [{ id: guestId, event_id: eventId, name: "Anna", display_name: "Anna", guest_no: 1, token: "tok-anna" }] };
+      }
+      return { rows: [] };
+    }) as unknown as typeof pool.query);
+
+    const poolConnectSpy = vi.spyOn(pool, "connect").mockImplementation((async () => {
+      let staged: (typeof storedBids)[number] | null = null;
+      return {
+        query: async (sql: string, params?: unknown[]) => {
+          const s = sql.trim();
+          if (s === "BEGIN") return { rows: [] };
+          if (s === "COMMIT") {
+            if (staged) storedBids.push(staged);
+            staged = null;
+            return { rows: [] };
+          }
+          if (s === "ROLLBACK") {
+            staged = null;
+            return { rows: [] };
+          }
+          if (s.includes("FROM events WHERE id = $1 FOR UPDATE")) {
+            return { rows: [{ starts_at: startsAt, ends_at: endsAt, db_now: new Date() }] };
+          }
+          if (s.includes("b.idempotency_key = $3")) {
+            const found = storedBids.find(
+              (b) => b.event_id === String(params?.[0]) && b.guest_id === String(params?.[1]) && b.idempotency_key === String(params?.[2]),
+            );
+            return { rows: found ? [{ id: found.id, item_id: found.item_id, amount: String(found.amount), created_at: found.created_at }] : [] };
+          }
+          if (s.includes("FROM items WHERE id = $1 AND event_id = $2 FOR UPDATE")) {
+            return { rows: [{ id: itemId, event_id: eventId, title: "Hotel Stay", starting_bid: "1000", min_increment: "100", buy_now: null, closed_at: null }] };
+          }
+          if (s.includes("COALESCE(MAX(amount), $1) AS high FROM bids")) {
+            const max = storedBids.length ? Math.max(...storedBids.map((b) => b.amount)) : Number(params?.[0] ?? 1000);
+            return { rows: [{ high: String(max) }] };
+          }
+          if (s.includes("SELECT COUNT(*)::int AS c FROM bids")) {
+            return { rows: [{ c: storedBids.length }] };
+          }
+          if (s.startsWith("INSERT INTO bids")) {
+            staged = {
+              id: `bid-${storedBids.length + 1}`,
+              item_id: String(params?.[0]),
+              guest_id: String(params?.[1]),
+              amount: Number(params?.[2]),
+              event_id: String(params?.[3]),
+              idempotency_key: (params?.[4] as string | null) ?? null,
+              created_at: new Date(),
+            };
+            return { rows: [staged] };
+          }
+          if (s.includes("SELECT guest_id, amount, created_at FROM bids")) {
+            const all = staged ? [...storedBids, staged] : storedBids;
+            return { rows: all };
+          }
+          if (s.includes("FROM max_bids")) return { rows: [] };
+          if (s.includes("SELECT guest_id FROM bids WHERE item_id = $1 ORDER BY amount DESC")) {
+            const all = staged ? [...storedBids, staged] : storedBids;
+            const top = [...all].sort((a, b) => b.amount - a.amount)[0];
+            return { rows: top ? [{ guest_id: top.guest_id }] : [] };
+          }
+          if (s.includes("COALESCE(MAX(amount), 0) AS high FROM bids")) {
+            const all = staged ? [...storedBids, staged] : storedBids;
+            const max = all.length ? Math.max(...all.map((b) => b.amount)) : 0;
+            return { rows: [{ high: String(max) }] };
+          }
+          return { rows: [] };
+        },
+        release: () => undefined,
+      };
+    }) as unknown as typeof pool.connect);
+
+    try {
+      const first = await app.inject({
+        method: "POST",
+        url: "/api/events/gala26/bids",
+        headers: { "x-guest-token": "tok-anna", "idempotency-key": "bid-key-001" },
+        payload: { itemId, amount: 1200 },
+      });
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toMatchObject({ ok: true, bidId: "bid-1", amount: 1200 });
+      expect(storedBids).toHaveLength(1);
+
+      // Replay with same header key -> 200 OK + idempotentReplay: true, NO second bid created!
+      const replayHeader = await app.inject({
+        method: "POST",
+        url: "/api/events/gala26/bids",
+        headers: { "x-guest-token": "tok-anna", "idempotency-key": "bid-key-001" },
+        payload: { itemId, amount: 1200 },
+      });
+      expect(replayHeader.statusCode).toBe(200);
+      expect(replayHeader.json()).toMatchObject({
+        ok: true,
+        idempotentReplay: true,
+        bidId: "bid-1",
+        amount: 1200,
+      });
+      expect(storedBids).toHaveLength(1);
+
+      // Replay via JSON body idempotencyKey also works
+      const replayBody = await app.inject({
+        method: "POST",
+        url: "/api/events/gala26/bids",
+        headers: { "x-guest-token": "tok-anna" },
+        payload: { itemId, amount: 1200, idempotencyKey: "bid-key-001" },
+      });
+      expect(replayBody.statusCode).toBe(200);
+      expect(replayBody.json()).toMatchObject({ ok: true, idempotentReplay: true, bidId: "bid-1" });
+      expect(storedBids).toHaveLength(1);
+
+      // Different idempotency key places a fresh higher bid
+      const next = await app.inject({
+        method: "POST",
+        url: "/api/events/gala26/bids",
+        headers: { "x-guest-token": "tok-anna", "idempotency-key": "bid-key-002" },
+        payload: { itemId, amount: 1500 },
+      });
+      expect(next.statusCode).toBe(200);
+      expect(next.json()).toMatchObject({ ok: true, bidId: "bid-2", amount: 1500 });
+      expect(storedBids).toHaveLength(2);
+    } finally {
+      poolQuerySpy.mockRestore();
+      poolConnectSpy.mockRestore();
+      await app.close();
+    }
+  });
+
+  it("replays Gewerk pledge with same Idempotency-Key without double-pledging, and enforces manual host lock/unlock", async () => {
+    const eventId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const gewerkId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const guestId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const targetAmount = 10_000;
+    let locked = false;
+
+    const storedPledges: Array<{
+      id: string;
+      gewerk_id: string;
+      guest_id: string;
+      amount: number;
+      kind: "partial" | "full";
+      payment_status: string;
+      anonymous: boolean;
+      public_name: string;
+      show_amount: boolean;
+      idempotency_key: string | null;
+    }> = [];
+
+    const app = Fastify({ logger: false });
+    registerProjectRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) => (code === "gala26" ? { id: eventId, code: "gala26" } : undefined),
+      buildLivePayload: async () => {
+        const raised = storedPledges.reduce((s, p) => s + p.amount, 0);
+        return {
+          projects: [
+            {
+              id: "p-1",
+              title: "Schulgebäude",
+              target: targetAmount,
+              raised,
+              remaining: Math.max(0, targetAmount - raised),
+              percent: Math.min(100, Math.round((raised / targetAmount) * 1000) / 10),
+              gewerke: [
+                {
+                  id: gewerkId,
+                  title: "Dach",
+                  locked,
+                  target: targetAmount,
+                  raised,
+                  remaining: Math.max(0, targetAmount - raised),
+                  percent: Math.min(100, Math.round((raised / targetAmount) * 1000) / 10),
+                  funded: raised >= targetAmount,
+                },
+              ],
+            },
+          ],
+        };
+      },
+      requireHost: async () => ({ id: "host-1", email: "host@example.org", role: "owner" as const }),
+    });
+    await app.ready();
+
+    const poolQuerySpy = vi.spyOn(pool, "query").mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (sql.includes("FROM guests WHERE token = $1") && params?.[0] === "ptok-1") {
+        return { rows: [{ id: guestId, event_id: eventId, name: "Clara", token: "ptok-1" }] };
+      }
+      if (sql.includes("UPDATE gewerke g SET")) {
+        if (typeof params?.[7] === "boolean") locked = params[7];
+        return { rowCount: 1, rows: [] };
+      }
+      return { rows: [] };
+    }) as unknown as typeof pool.query);
+
+    const poolConnectSpy = vi.spyOn(pool, "connect").mockImplementation((async () => {
+      let staged: (typeof storedPledges)[number] | null = null;
+      return {
+        query: async (sql: string, params?: unknown[]) => {
+          const s = sql.trim();
+          if (s === "BEGIN") return { rows: [] };
+          if (s === "COMMIT") {
+            if (staged) storedPledges.push(staged);
+            staged = null;
+            return { rows: [] };
+          }
+          if (s === "ROLLBACK") {
+            staged = null;
+            return { rows: [] };
+          }
+          if (s.includes("FROM gewerke g") && s.includes("FOR UPDATE")) {
+            return { rows: [{ id: gewerkId, target_amount: String(targetAmount), locked }] };
+          }
+          if (s.includes("FROM project_pledges") && s.includes("idempotency_key = $3")) {
+            const found = storedPledges.find(
+              (p) => p.gewerk_id === String(params?.[0]) && p.guest_id === String(params?.[1]) && p.idempotency_key === String(params?.[2]),
+            );
+            return {
+              rows: found
+                ? [{ ...found, amount: String(found.amount), payment_provider: null, payment_ref: null }]
+                : [],
+            };
+          }
+          if (s.includes("COALESCE(SUM(amount), 0) AS raised FROM project_pledges")) {
+            const sum = storedPledges.reduce((acc, p) => acc + p.amount, 0);
+            return { rows: [{ raised: String(sum) }] };
+          }
+          if (s.startsWith("INSERT INTO project_pledges")) {
+            staged = {
+              id: `pl-${storedPledges.length + 1}`,
+              gewerk_id: String(params?.[0]),
+              guest_id: String(params?.[1]),
+              amount: Number(params?.[2]),
+              kind: params?.[3] as "partial" | "full",
+              payment_status: "recorded",
+              anonymous: Boolean(params?.[4]),
+              public_name: String(params?.[5] ?? ""),
+              show_amount: Boolean(params?.[6]),
+              idempotency_key: (params?.[7] as string | null) ?? null,
+            };
+            return { rows: [{ ...staged, amount: String(staged.amount), payment_provider: null, payment_ref: null }] };
+          }
+          return { rows: [] };
+        },
+        release: () => undefined,
+      };
+    }) as unknown as typeof pool.connect);
+
+    try {
+      // 1) Initial pledge with Idempotency-Key
+      const first = await app.inject({
+        method: "POST",
+        url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+        headers: { "x-guest-token": "ptok-1", "idempotency-key": "pledge-key-01" },
+        payload: { mode: "partial", amount: 4_000 },
+      });
+      expect(first.statusCode).toBe(200);
+      expect(first.json().pledge).toMatchObject({ id: "pl-1", amount: 4_000 });
+      expect(storedPledges).toHaveLength(1);
+
+      // 2) Replay with same Idempotency-Key -> 200 OK + idempotentReplay: true, NO duplicate pledge
+      const replay = await app.inject({
+        method: "POST",
+        url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+        headers: { "x-guest-token": "ptok-1", "idempotency-key": "pledge-key-01" },
+        payload: { mode: "partial", amount: 4_000 },
+      });
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toMatchObject({
+        ok: true,
+        idempotentReplay: true,
+        pledge: { id: "pl-1", amount: 4_000 },
+      });
+      expect(storedPledges).toHaveLength(1);
+
+      // 3) Host locks the Gewerk -> new pledges rejected with 409 "This trade is locked by the host"
+      const lockRes = await app.inject({
+        method: "PATCH",
+        url: `/api/host/events/gala26/gewerke/${gewerkId}`,
+        payload: { locked: true },
+      });
+      expect(lockRes.statusCode).toBe(200);
+      expect(lockRes.json().live.projects[0].gewerke[0].locked).toBe(true);
+
+      const blocked = await app.inject({
+        method: "POST",
+        url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+        headers: { "x-guest-token": "ptok-1", "idempotency-key": "pledge-key-02" },
+        payload: { mode: "partial", amount: 2_000 },
+      });
+      expect(blocked.statusCode).toBe(409);
+      expect(blocked.json().error).toBe("This trade is locked by the host");
+      expect(storedPledges).toHaveLength(1);
+
+      // 4) Host unlocks the Gewerk -> pledges succeed again
+      const unlockRes = await app.inject({
+        method: "PATCH",
+        url: `/api/host/events/gala26/gewerke/${gewerkId}`,
+        payload: { locked: false },
+      });
+      expect(unlockRes.statusCode).toBe(200);
+      expect(unlockRes.json().live.projects[0].gewerke[0].locked).toBe(false);
+
+      const afterUnlock = await app.inject({
+        method: "POST",
+        url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+        headers: { "x-guest-token": "ptok-1", "idempotency-key": "pledge-key-02" },
+        payload: { mode: "partial", amount: 2_000 },
+      });
+      expect(afterUnlock.statusCode).toBe(200);
+      expect(storedPledges).toHaveLength(2);
+    } finally {
+      poolQuerySpy.mockRestore();
+      poolConnectSpy.mockRestore();
+      await app.close();
+    }
+  });
+
+  it("cancels a typo bid inside a transaction (FOR UPDATE on items) and restores the previous highest bid", async () => {
+    const eventId = "11111111-1111-4111-8111-111111111111";
+    const itemId = "22222222-2222-4222-8222-222222222222";
+    const bid1Id = "aaaaaaaa-1111-4111-8111-111111111111";
+    const typoBidId = "bbbbbbbb-2222-4222-8222-222222222222";
+    const startsAt = new Date(Date.now() - 60_000);
+    const endsAt = new Date(Date.now() + 3_600_000);
+
+    let bids = [
+      { id: bid1Id, item_id: itemId, guest_id: "g-1", guest_name: "Anna", amount: 2_500, created_at: new Date(Date.now() - 30_000) },
+      { id: typoBidId, item_id: itemId, guest_id: "g-2", guest_name: "Ben", amount: 250_000, created_at: new Date(Date.now() - 5_000) },
+    ];
+    let itemLockedForUpdate = false;
+    let authorized = true;
+
+    const app = Fastify({ logger: false });
+    registerEventControlRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) =>
+        code === "gala26" ? { id: eventId, code: "gala26", starts_at: startsAt, ends_at: endsAt } : undefined,
+      buildLivePayload: async () => {
+        const sorted = [...bids].sort((a, b) => b.amount - a.amount);
+        const top = sorted[0];
+        return {
+          event: { id: eventId, code: "gala26", status: "open" },
+          items: [
+            {
+              id: itemId,
+              title: "Hotel Stay",
+              startingBid: 1_000,
+              highBid: top ? top.amount : 1_000,
+              highBidder: top ? top.guest_name : null,
+              bidCount: bids.length,
+            },
+          ],
+        };
+      },
+      requireHost: async () => {
+        if (!authorized) throw Object.assign(new Error("Unauthorized"), { statusCode: 401 });
+        return { id: "host-1", email: "host@example.org", role: "owner" as const };
+      },
+    });
+    await app.ready();
+
+    const poolConnectSpy = vi.spyOn(pool, "connect").mockImplementation((async () => {
+      let pendingDeleteId: string | null = null;
+      return {
+        query: async (sql: string, params?: unknown[]) => {
+          const s = sql.trim();
+          if (s === "BEGIN") return { rows: [] };
+          if (s === "COMMIT") {
+            if (pendingDeleteId) bids = bids.filter((b) => b.id !== pendingDeleteId);
+            pendingDeleteId = null;
+            return { rows: [] };
+          }
+          if (s === "ROLLBACK") {
+            pendingDeleteId = null;
+            return { rows: [] };
+          }
+          if (s.includes("FROM bids b") && s.includes("WHERE b.id = $1")) {
+            const found = bids.find((b) => b.id === String(params?.[0]));
+            return { rows: found ? [found] : [] };
+          }
+          if (s.includes("FROM items WHERE id = $1 AND event_id = $2 FOR UPDATE")) {
+            itemLockedForUpdate = true;
+            return { rows: [{ id: itemId, starting_bid: "1000" }] };
+          }
+          if (s.startsWith("DELETE FROM bids WHERE id = $1")) {
+            pendingDeleteId = String(params?.[0]);
+            return { rows: [] };
+          }
+          if (s.includes("FROM bids WHERE item_id = $1 ORDER BY amount DESC")) {
+            const remaining = bids.filter((b) => b.id !== pendingDeleteId).sort((a, b) => b.amount - a.amount);
+            return { rows: remaining[0] ? [{ id: remaining[0].id, amount: String(remaining[0].amount), guest_id: remaining[0].guest_id }] : [] };
+          }
+          return { rows: [] };
+        },
+        release: () => undefined,
+      };
+    }) as unknown as typeof pool.connect);
+
+    try {
+      // Unauthenticated request -> 401
+      authorized = false;
+      const unauth = await app.inject({
+        method: "DELETE",
+        url: `/api/host/events/gala26/bids/${typoBidId}`,
+      });
+      expect(unauth.statusCode).toBe(401);
+
+      // Authenticated host cancels typo bid (250,000) -> previous bid (2,500 by Anna) restored!
+      authorized = true;
+      const del = await app.inject({
+        method: "DELETE",
+        url: `/api/host/events/gala26/bids/${typoBidId}`,
+      });
+      expect(del.statusCode).toBe(200);
+      expect(itemLockedForUpdate).toBe(true);
+      expect(del.json()).toMatchObject({
+        ok: true,
+        cancelledBidId: typoBidId,
+        itemId,
+        restoredHighBid: 2_500,
+      });
+      expect(del.json().live.items[0]).toMatchObject({
+        highBid: 2_500,
+        highBidder: "Anna",
+        bidCount: 1,
+      });
+
+      // Deleting the same bid again -> 404
+      const missing = await app.inject({
+        method: "DELETE",
+        url: `/api/host/events/gala26/bids/${typoBidId}`,
+      });
+      expect(missing.statusCode).toBe(404);
+    } finally {
       poolConnectSpy.mockRestore();
       await app.close();
     }

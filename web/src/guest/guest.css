@@ -1929,3 +1929,81 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
   color: var(--accent, #f7a410);
   box-shadow: inset 0 0 0 1.5px var(--accent, #f7a410);
 }
+
+/* —— Feature Cycle 4: Offline / Reconnecting Banner, Retry Status & Manual Gewerk Lock —— */
+.g-conn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 auto;
+  width: min(var(--g-max, 560px), 100%);
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--accent, #f7a410) 16%, var(--card, #10182a));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent, #f7a410) 45%, transparent);
+  color: var(--text-strong, #fff);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.g-conn-banner.is-offline {
+  background: color-mix(in srgb, var(--brand-red, #d72228) 22%, var(--card, #10182a));
+  border-bottom-color: color-mix(in srgb, var(--brand-red, #d72228) 55%, transparent);
+}
+.g-conn-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #f7a410);
+}
+.g-conn-banner.is-offline .g-conn-dot {
+  background: var(--brand-red, #d72228);
+}
+.g-conn-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.g-conn-retry {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 60%, transparent);
+  background: transparent;
+  color: var(--text-strong, #fff);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.g-retrying-status {
+  margin: 6px 0 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent, #f7a410);
+  text-align: center;
+}
+.g-locked-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-red, #d72228) 88%, #000);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.g-gewerke button.is-host-locked {
+  border-color: color-mix(in srgb, var(--brand-red, #d72228) 55%, transparent);
+  background: color-mix(in srgb, var(--brand-red, #d72228) 8%, var(--card, #1e1e1e));
+}
+.g-host-lock-box {
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--brand-red, #d72228) 16%, var(--card-nested, #161e32));
+  border: 1.5px solid color-mix(in srgb, var(--brand-red, #d72228) 70%, transparent);
+  color: var(--text-strong, #fff);
+  padding: 10px 12px;
+}

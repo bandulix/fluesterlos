@@ -373,4 +373,70 @@ export function registerEventControlRoutes(app: FastifyInstance, deps: Deps) {
       .header("Content-Disposition", "inline")
       .send(buf);
   });
+
+  /**
+   * Admin emergency control (Admin-Notaus): cancel/void a typo bid inside a transaction
+   * (`FOR UPDATE` on `items`), publish SSE update so the previous highest bid immediately
+   * becomes top bid again.
+   */
+  async function cancelTypoBidHandler(req: FastifyRequest, reply: FastifyReply) {
+    const ctx = await hostAndEvent(req, reply);
+    if (!ctx) return;
+    const bidId = (req.params as { bidId: string }).bidId;
+    if (!isUuid(bidId)) return reply.code(404).send({ error: "Bid not found" });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const bidRes = await client.query(
+        `SELECT b.id, b.item_id, b.guest_id, b.amount, b.created_at
+         FROM bids b
+         JOIN items i ON i.id = b.item_id
+         WHERE b.id = $1 AND i.event_id = $2`,
+        [bidId, ctx.event.id],
+      );
+      const bid = bidRes.rows[0];
+      if (!bid) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "Bid not found" });
+      }
+      const itemRes = await client.query(
+        "SELECT id, starting_bid FROM items WHERE id = $1 AND event_id = $2 FOR UPDATE",
+        [bid.item_id, ctx.event.id],
+      );
+      const item = itemRes.rows[0];
+      if (!item) {
+        await client.query("ROLLBACK");
+        return reply.code(404).send({ error: "Item not found" });
+      }
+      await client.query("DELETE FROM bids WHERE id = $1", [bid.id]);
+      const topRes = await client.query(
+        "SELECT id, amount, guest_id FROM bids WHERE item_id = $1 ORDER BY amount DESC, created_at ASC LIMIT 1",
+        [bid.item_id],
+      );
+      const top = topRes.rows[0];
+      await client.query("COMMIT");
+      const live = await publishAndReturn(ctx.event);
+      publish(ctx.event.code, "bid-undone", {
+        itemId: bid.item_id as string,
+        bidId: bid.id as string,
+        cancelledByHost: true,
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        ok: true,
+        cancelledBidId: bid.id as string,
+        itemId: bid.item_id as string,
+        restoredHighBid: top ? money(top.amount) : money(item.starting_bid),
+        live,
+      };
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  app.delete("/api/host/events/:code/bids/:bidId", cancelTypoBidHandler);
+  app.post("/api/host/events/:code/bids/:bidId/void", cancelTypoBidHandler);
 }

@@ -266,3 +266,85 @@ describe("Typ B trade funding: per-Gewerk supporters list formatting (named vs a
     expect(Number.isFinite(Date.parse(gewerk.supporters[0].createdAt))).toBe(true);
   });
 });
+
+describe("Feature Cycle 4: Gewerk idempotency replay & manual host lock/unlock (integration)", () => {
+  it("replays Gewerk pledge with same Idempotency-Key without double-pledging (even after reaching 100%)", async () => {
+    const { code, gewerkId } = await seedProjectWithGewerk(5_000);
+    const anna = await joinGuestEmail(app, code, {
+      firstName: "Anna",
+      surname: "Meyer",
+      email: "anna.idem@example.org",
+    });
+
+    const first = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/gewerke/${gewerkId}/pledges`,
+      headers: { "x-guest-token": anna.token, "idempotency-key": "gewerk-retry-1" },
+      payload: { mode: "full" },
+    });
+    expect(first.statusCode).toBe(200);
+    const pledgeId = first.json().pledge.id as string;
+
+    // Retrying after reaching 100% funded with the same key returns 200 idempotentReplay instead of 409!
+    const replay = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/gewerke/${gewerkId}/pledges`,
+      headers: { "x-guest-token": anna.token, "idempotency-key": "gewerk-retry-1" },
+      payload: { mode: "full" },
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({
+      ok: true,
+      idempotentReplay: true,
+      pledge: { id: pledgeId, amount: 5_000 },
+    });
+
+    const countRes = await pool.query("SELECT COUNT(*)::int AS c FROM project_pledges WHERE gewerk_id = $1", [gewerkId]);
+    expect(countRes.rows[0].c).toBe(1);
+  });
+
+  it("blocks pledges with 409 when host locks a Gewerk and allows pledges again when unlocked", async () => {
+    const { code, gewerkId } = await seedProjectWithGewerk(10_000);
+    const ben = await joinGuestEmail(app, code, {
+      firstName: "Ben",
+      surname: "Weber",
+      email: "ben.lock@example.org",
+    });
+
+    const lockRes = await app.inject({
+      method: "PATCH",
+      url: `/api/host/events/${code}/gewerke/${gewerkId}`,
+      headers: { cookie },
+      payload: { locked: true },
+    });
+    expect(lockRes.statusCode).toBe(200);
+    expect(lockRes.json().live.projects[0].gewerke[0].locked).toBe(true);
+
+    const blocked = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/gewerke/${gewerkId}/pledges`,
+      headers: { "x-guest-token": ben.token },
+      payload: { mode: "partial", amount: 2_000 },
+    });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json().error).toBe("This trade is locked by the host");
+
+    const unlockRes = await app.inject({
+      method: "PATCH",
+      url: `/api/host/events/${code}/gewerke/${gewerkId}`,
+      headers: { cookie },
+      payload: { locked: false },
+    });
+    expect(unlockRes.statusCode).toBe(200);
+    expect(unlockRes.json().live.projects[0].gewerke[0].locked).toBe(false);
+
+    const ok = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/gewerke/${gewerkId}/pledges`,
+      headers: { "x-guest-token": ben.token },
+      payload: { mode: "partial", amount: 2_000 },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().pledge.amount).toBe(2_000);
+  });
+});

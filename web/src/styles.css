@@ -2175,3 +2175,37 @@ label.file-btn input[type="file"] {
     transition: none !important;
   }
 }
+
+/* Feature Cycle 4: Host emergency typo-bid cancellation & locked Gewerk pill */
+.host-emergency-bids {
+  grid-column: 1 / -1;
+}
+.host-bids-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+.host-bid-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.host-bid-info {
+  font-size: 0.9rem;
+}
+.host-item-bids {
+  margin-top: 0.35rem;
+}
+.pill-locked {
+  background: rgba(215, 34, 40, 0.22);
+  color: #fecaca;
+  border: 1px solid rgba(215, 34, 40, 0.55);
+}

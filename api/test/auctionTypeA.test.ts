@@ -233,3 +233,69 @@ describe("Typ A classic auction: per-item bidHistory with public pseudonym (no P
     expect(Number.isFinite(Date.parse(history[0].createdAt))).toBe(true);
   });
 });
+
+describe("Feature Cycle 4: Idempotency key replay & host typo bid cancellation (integration)", () => {
+  it("replays a bid with the same Idempotency-Key without creating a duplicate row", async () => {
+    const { code, items } = await createOpenEvent(app, cookie, [
+      { title: "Weekend Villa", startingBid: 1000, minIncrement: 100 },
+    ]);
+    const a = await joinGuestEmail(app, code, { firstName: "Anna", surname: "Meyer", email: "anna@example.org" });
+
+    const first = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/bids`,
+      headers: { "x-guest-token": a.token, "idempotency-key": "wifi-retry-1" },
+      payload: { itemId: items[0].id, amount: 1200 },
+    });
+    expect(first.statusCode).toBe(200);
+    const firstBidId = first.json().bidId as string;
+
+    const replay = await app.inject({
+      method: "POST",
+      url: `/api/events/${code}/bids`,
+      headers: { "x-guest-token": a.token, "idempotency-key": "wifi-retry-1" },
+      payload: { itemId: items[0].id, amount: 1200 },
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({
+      ok: true,
+      idempotentReplay: true,
+      bidId: firstBidId,
+      amount: 1200,
+    });
+
+    const countRes = await pool.query("SELECT COUNT(*)::int AS c FROM bids WHERE item_id = $1", [items[0].id]);
+    expect(countRes.rows[0].c).toBe(1);
+  });
+
+  it("allows host to cancel a typo bid and immediately restores the previous highest bid", async () => {
+    const { code, items } = await createOpenEvent(app, cookie, [
+      { title: "Fine Wine Set", startingBid: 1000, minIncrement: 100 },
+    ]);
+    const a = await joinGuestEmail(app, code, { firstName: "Anna", surname: "Meyer", email: "anna@example.org" });
+    const b = await joinGuestEmail(app, code, { firstName: "Ben", surname: "Weber", email: "ben@example.org" });
+
+    const validBid = await bid(app, code, a.token, items[0].id, 1500);
+    expect(validBid.statusCode).toBe(200);
+    const typoBid = await bid(app, code, b.token, items[0].id, 150000);
+    expect(typoBid.statusCode).toBe(200);
+    const typoBidId = typoBid.json().bidId as string;
+
+    const cancelRes = await app.inject({
+      method: "DELETE",
+      url: `/api/host/events/${code}/bids/${typoBidId}`,
+      headers: { cookie },
+    });
+    expect(cancelRes.statusCode).toBe(200);
+    expect(cancelRes.json()).toMatchObject({
+      ok: true,
+      cancelledBidId: typoBidId,
+      restoredHighBid: 1500,
+    });
+    expect(cancelRes.json().live.items[0]).toMatchObject({
+      highBid: 1500,
+      highBidder: "Anna Meyer",
+      bidCount: 1,
+    });
+  });
+});

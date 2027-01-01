@@ -64,9 +64,9 @@ export function crossedMilestone(prevPercent: number, nextPercent: number): Mile
   return hit;
 }
 
-/** The open trade closest to finished. People complete something they can see. */
-export function nextOpenTrade<T extends { remaining: number; percent: number }>(trades: T[]): T | null {
-  const open = trades.filter((t) => t.remaining > 0);
+/** The open trade closest to finished (skipping funded and host-locked trades). */
+export function nextOpenTrade<T extends { remaining: number; percent: number; locked?: boolean }>(trades: T[]): T | null {
+  const open = trades.filter((t) => !t.locked && t.remaining > 0);
   if (!open.length) return null;
   return [...open].sort((a, b) => b.percent - a.percent || a.remaining - b.remaining)[0];
 }
@@ -124,7 +124,14 @@ export function resolveGewerkSupporters(
   return list;
 }
 
-/** True when a Gewerk has reached 100% funding and pledge controls must be locked/disabled. */
-export function isGewerkPledgeLocked(gewerk: { funded: boolean; remaining: number }): boolean {
-  return Boolean(gewerk.funded) || gewerk.remaining <= 0;
+/** Distinguishes manual host lock from 100%-funded lock. */
+export function gewerkLockReason(gewerk: { funded: boolean; remaining: number; locked?: boolean }): "host_locked" | "funded" | null {
+  if (gewerk.locked) return "host_locked";
+  if (gewerk.funded || gewerk.remaining <= 0) return "funded";
+  return null;
+}
+
+/** True when a Gewerk is locked by the host OR has reached 100% funding and pledge controls must be disabled. */
+export function isGewerkPledgeLocked(gewerk: { funded: boolean; remaining: number; locked?: boolean }): boolean {
+  return gewerkLockReason(gewerk) !== null;
 }

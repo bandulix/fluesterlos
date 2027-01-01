@@ -7,6 +7,9 @@ import type { StringKey } from "./en";
 export const de = {
   "app.loading": "Wird geladen…",
   "app.retrying": "Verbindung wird wiederhergestellt…",
+  "app.offline": "Offline — Verbindung wird gesucht…",
+  "app.reconnectingBanner": "Verbindung unterbrochen — wird wiederhergestellt…",
+  "app.retryNow": "Neu laden",
 
   "join.kicker": "Stille Auktion",
   "join.firstNameLabel": "Vorname",
@@ -467,6 +470,10 @@ export const de = {
   "project.supporterAnonymous": "Anonymer Unterstützer",
   "project.supportersMore": "+{n} weitere",
   "project.pledgesClosed": "Voll finanziert — keine weiteren Zusagen nötig",
+  "project.lockedBadge": "Gesperrt",
+  "project.lockedByHost": "Dieses Gewerk wurde vorübergehend vom Veranstalter gesperrt.",
+  "project.pledgesLockedByHost": "Vom Veranstalter gesperrt — Zusagen pausiert",
+  "project.sending": "Zusage wird gespeichert…",
   "project.takeover": "Komplett übernehmen",
   "project.takeoverCta": "Komplett übernehmen {amount}",
   "project.partial": "Teilbetrag",

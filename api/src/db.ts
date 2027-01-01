@@ -489,5 +489,20 @@ export async function migrate() {
       CHECK (payment_method IS NULL OR payment_method IN ('cash', 'bank_transfer', 'promptpay', 'qr', 'manual'));
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(12,2);
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS payment_note TEXT NOT NULL DEFAULT '';
+
+    -- Feature Cycle 4: idempotency keys for weak-WiFi retries & manual Gewerk lock.
+    ALTER TABLE bids ADD COLUMN IF NOT EXISTS event_id UUID REFERENCES events(id) ON DELETE CASCADE;
+    UPDATE bids b SET event_id = i.event_id FROM items i WHERE b.item_id = i.id AND b.event_id IS NULL;
+    ALTER TABLE bids ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS bids_event_guest_idempotency_uq
+      ON bids (event_id, guest_id, idempotency_key)
+      WHERE idempotency_key IS NOT NULL;
+
+    ALTER TABLE project_pledges ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS project_pledges_gewerk_guest_idempotency_uq
+      ON project_pledges (gewerk_id, guest_id, idempotency_key)
+      WHERE idempotency_key IS NOT NULL;
+
+    ALTER TABLE gewerke ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false;
   `);
 }

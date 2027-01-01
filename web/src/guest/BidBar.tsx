@@ -11,6 +11,7 @@ export function BidBar({
   min,
   ccy,
   busy,
+  retrying,
   onBid,
   stacked = false,
 }: {
@@ -18,6 +19,7 @@ export function BidBar({
   min: number;
   ccy: Currency;
   busy: boolean;
+  retrying?: boolean;
   onBid: (amount: number) => void;
   stacked?: boolean;
 }) {
@@ -68,7 +70,7 @@ export function BidBar({
       />
       {!parsed.ok && <p className="g-inline-error">{t("bar.tooLow", { amount: formatAmount(min, ccy) })}</p>}
       <button type="submit" className="g-bid" disabled={busy || !parsed.ok}>
-        {busy ? t("bid.sending") : t("bar.bid")}
+        {retrying ? t("app.retrying") : busy ? t("bid.sending") : t("bar.bid")}
       </button>
     </form>
   );

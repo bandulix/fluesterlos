@@ -8,6 +8,9 @@ import type { StringKey } from "./en";
 export const th = {
   "app.loading": "กำลังโหลด…",
   "app.retrying": "กำลังเชื่อมต่อใหม่…",
+  "app.offline": "ออฟไลน์ — กำลังรอการเชื่อมต่อ…",
+  "app.reconnectingBanner": "การเชื่อมต่อขาดหาย — กำลังเชื่อมต่อใหม่…",
+  "app.retryNow": "ลองใหม่",
 
   "join.kicker": "ประมูลเงียบ",
   "join.firstNameLabel": "ชื่อ",
@@ -468,6 +471,10 @@ export const th = {
   "project.supporterAnonymous": "ผู้สนับสนุนไม่ประสงค์ออกนาม",
   "project.supportersMore": "และอีก {n} ท่าน",
   "project.pledgesClosed": "ระดมทุนครบแล้ว — ไม่จำเป็นต้องให้คำมั่นเพิ่มเติม",
+  "project.lockedBadge": "ล็อกชั่วคราว",
+  "project.lockedByHost": "งานนี้ถูกล็อกชั่วคราวโดยผู้จัดงาน",
+  "project.pledgesLockedByHost": "ถูกล็อกโดยผู้จัดงาน — หยุดรับคำมั่นชั่วคราว",
+  "project.sending": "กำลังบันทึกคำมั่น…",
   "project.takeover": "รับส่วนที่เหลือทั้งหมด",
   "project.takeoverCta": "รับส่วนที่เหลือทั้งหมด {amount}",
   "project.partial": "บริจาคบางส่วน",

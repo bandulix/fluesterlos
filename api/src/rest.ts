@@ -569,33 +569,81 @@ export function registerRestRoutes(
   const bidSchema = z.object({
     itemId: z.string().uuid(),
     amount: z.number().positive(),
+    idempotencyKey: z.string().max(128).optional(),
   });
+
+  function readIdempotencyKey(req: import("fastify").FastifyRequest, bodyKey?: string): string | null {
+    const rawHeader = req.headers["idempotency-key"];
+    const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+    const raw = (typeof headerVal === "string" && headerVal.trim() ? headerVal : bodyKey ?? "").trim();
+    if (!raw) return null;
+    return raw.slice(0, 128);
+  }
 
   app.post("/api/events/:code/bids", { config: rateLimitFor("bid") }, async (req, reply) => {
     const code = codeOf((req.params as { code: string }).code);
     const event = await getEventByCode(code);
     if (!event) return reply.code(404).send({ error: "Event not found" });
-    const status = auctionStatus(event.starts_at, event.ends_at);
-    if (status !== "open") {
-      return reply.code(400).send({
-        error: status === "scheduled" ? "Auction has not started" : "Auction is closed",
-      });
-    }
     const guest = await guestFromRequest(req as never);
     if (!guest || guest.event_id !== event.id) {
       return reply.code(401).send({ error: "Join the event first" });
     }
     const parsed = bidSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    const idempotencyKey = readIdempotencyKey(req, parsed.data.idempotencyKey);
+    const status = auctionStatus(event.starts_at, event.ends_at);
+    if (status !== "open" && !idempotencyKey) {
+      return reply.code(400).send({
+        error: status === "scheduled" ? "Auction has not started" : "Auction is closed",
+      });
+    }
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      // Lock the event row FOR UPDATE so anti-sniping extension and close checks are strictly atomic.
+      // Lock the event row FOR UPDATE so anti-sniping extension, idempotency replay, and close checks are strictly atomic.
       const evNow = await client.query(
         "SELECT starts_at, ends_at, now() AS db_now FROM events WHERE id = $1 FOR UPDATE",
         [event.id],
       );
       const evRow = evNow.rows[0];
+      if (idempotencyKey) {
+        const existingRes = await client.query(
+          `SELECT b.id, b.item_id, b.amount, b.created_at
+           FROM bids b
+           JOIN items i ON i.id = b.item_id
+           WHERE (b.event_id = $1 OR i.event_id = $1)
+             AND b.guest_id = $2
+             AND b.idempotency_key = $3
+           LIMIT 1`,
+          [event.id, guest.id, idempotencyKey],
+        );
+        const existing = existingRes.rows[0];
+        if (existing) {
+          const highNow = await client.query(
+            "SELECT COALESCE(MAX(amount), 0) AS high FROM bids WHERE item_id = $1",
+            [existing.item_id],
+          );
+          const leaderNow = await client.query(
+            "SELECT guest_id FROM bids WHERE item_id = $1 ORDER BY amount DESC, created_at ASC LIMIT 1",
+            [existing.item_id],
+          );
+          await client.query("ROLLBACK");
+          const live = await buildLivePayload(event.id, event.code);
+          return {
+            ok: true,
+            idempotentReplay: true,
+            bidId: existing.id as string,
+            amount: money(existing.amount),
+            currentHigh: money(highNow.rows[0]?.high ?? existing.amount),
+            buyNow: false,
+            outbid: leaderNow.rows[0]?.guest_id !== guest.id,
+            extended: false,
+            endsAt: new Date(evRow.ends_at).toISOString(),
+            live,
+            undoSeconds: BID_UNDO_SECONDS,
+          };
+        }
+      }
       const dbNow = new Date(evRow.db_now);
       const statusNow = auctionStatus(evRow.starts_at, evRow.ends_at, dbNow);
       if (statusNow !== "open") {
@@ -637,8 +685,8 @@ export function registerRestRoutes(
         return reply.code(400).send({ error: "Bid too low", currentHigh, minNext, outbid: true });
       }
       const ins = await client.query(
-        "INSERT INTO bids (item_id, guest_id, amount, source) VALUES ($1,$2,$3,'manual') RETURNING *",
-        [item.id, guest.id, amount],
+        "INSERT INTO bids (item_id, guest_id, amount, source, event_id, idempotency_key) VALUES ($1,$2,$3,'manual',$4,$5) RETURNING *",
+        [item.id, guest.id, amount, event.id, idempotencyKey],
       );
       const resolved = await applyProxyBids(client, { ...item, buy_now: null });
       const highNow = await client.query("SELECT COALESCE(MAX(amount), 0) AS high FROM bids WHERE item_id = $1", [item.id]);

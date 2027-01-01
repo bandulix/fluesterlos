@@ -13,6 +13,7 @@ export type ItemCardProps = {
   eventStatus: "scheduled" | "open" | "closed";
   chosen: number | undefined;
   busy: boolean;
+  retrying?: boolean;
   highlight: boolean;
   onStep: (itemId: string, dir: 1 | -1) => void;
   onBid: (item: LiveItem, amount: number) => void;
@@ -55,7 +56,7 @@ function TimerRing({ remainingMs, totalMs }: { remainingMs: number; totalMs: num
 }
 
 function ItemCardImpl({
-  item: it, ccy, status, eventStatus, chosen, busy, highlight, onStep, onBid, notice, leadAgo, now,
+  item: it, ccy, status, eventStatus, chosen, busy, retrying, highlight, onStep, onBid, notice, leadAgo, now,
   remainingMs, totalMs, watching, myMax, onWatch, onOpenHistory, onEditMax, onCancelMax,
 }: ItemCardProps) {
   const auctionClosed = eventStatus === "closed";
@@ -207,9 +208,10 @@ function ItemCardImpl({
                 aria-busy={busy}
                 onClick={() => onBid(it, amount)}
               >
-                {busy ? t("bid.sending") : !open ? t("bid.notOpen") : t("bid.button", { amount: fmt(amount) })}
+                {retrying ? t("app.retrying") : busy ? t("bid.sending") : !open ? t("bid.notOpen") : t("bid.button", { amount: fmt(amount) })}
               </button>
             </div>
+            {retrying && <p className="g-retrying-status" role="status" aria-live="polite">{t("app.retrying")}</p>}
             {open && (() => {
               const qChips = quickBidChips(minNextBid(it), ccy);
               return qChips.length > 0 ? (

@@ -9,6 +9,7 @@ export type GewerkInput = {
   targetAmount: number;
   sortOrder?: number;
   placeholder?: boolean;
+  locked?: boolean;
   /** Stable key for guest EN/DE/TH copy. Host-typed names leave this empty. */
   copyKey?: string | null;
 };
@@ -198,7 +199,7 @@ export async function listPublicProjects(eventId: string, code: string) {
   const auctionProjectId = (flagged?.id ?? (projects.rows.length === 1 ? projects.rows[0].id : null)) as string | null;
   const ids = projects.rows.map((p) => p.id as string);
   const gewerke = await pool.query(
-    `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, copy_key
+    `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, locked, copy_key
      FROM gewerke WHERE project_id = ANY($1::uuid[]) ORDER BY sort_order, created_at`,
     [ids],
   );
@@ -235,6 +236,7 @@ export async function listPublicProjects(eventId: string, code: string) {
         photoUrl: photoUrl(code, "gewerke", g.id as string, g.photo_url as string | null),
         sortOrder: g.sort_order as number,
         placeholder: Boolean(g.placeholder),
+        locked: Boolean(g.locked),
         ...bar,
         donorCount: new Set(mine.map((gift) => gift.guest_id)).size,
         donors: shown.donors,
@@ -285,7 +287,7 @@ export async function hostProjectBundle(eventId: string, code = "") {
   const ids = projects.rows.map((p) => p.id as string);
   const gewerke = ids.length
     ? await pool.query(
-        `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, copy_key
+        `SELECT id, project_id, title, description, photo_url, target_amount, sort_order, placeholder, locked, copy_key
          FROM gewerke WHERE project_id = ANY($1::uuid[]) ORDER BY sort_order, created_at`,
         [ids],
       )
@@ -329,6 +331,7 @@ export async function hostProjectBundle(eventId: string, code = "") {
             targetAmount: money(g.target_amount),
             sortOrder: g.sort_order as number,
             placeholder: Boolean(g.placeholder),
+            locked: Boolean(g.locked),
             hasPhoto: Boolean(g.photo_url),
             photoUrl: code ? photoUrl(code, "gewerke", g.id as string, g.photo_url as string | null) : null,
             ...progress(money(g.target_amount), raised),
@@ -431,7 +434,8 @@ export async function updateGewerk(eventId: string, gewerkId: string, input: Par
        description = COALESCE($4, g.description),
        target_amount = COALESCE($5, g.target_amount),
        sort_order = COALESCE($6, g.sort_order),
-       placeholder = COALESCE($7, g.placeholder)
+       placeholder = COALESCE($7, g.placeholder),
+       locked = COALESCE($8, g.locked)
      FROM projects p
      WHERE g.id = $1 AND g.project_id = p.id AND p.event_id = $2`,
     [
@@ -442,6 +446,7 @@ export async function updateGewerk(eventId: string, gewerkId: string, input: Par
       input.targetAmount === undefined ? null : money(input.targetAmount),
       input.sortOrder ?? null,
       input.placeholder ?? null,
+      input.locked ?? null,
     ],
   );
   if (!rowCount) throw httpError(404, "Gewerk not found");
@@ -500,18 +505,46 @@ export async function placeGewerkPledge(opts: {
   namedPublicly?: boolean;
   publicName?: string;
   showAmount?: boolean;
+  idempotencyKey?: string | null;
 }) {
+  const idempotencyKey = opts.idempotencyKey?.trim().slice(0, 128) || null;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const gewerk = await client.query(
-      `SELECT g.id, g.target_amount
+      `SELECT g.id, g.target_amount, g.locked
        FROM gewerke g JOIN projects p ON p.id = g.project_id
        WHERE g.id = $1 AND p.event_id = $2
        FOR UPDATE OF g`,
       [opts.gewerkId, opts.eventId],
     );
     if (!gewerk.rows[0]) throw httpError(404, "Gewerk not found");
+    if (idempotencyKey) {
+      const existingRes = await client.query(
+        `SELECT id, amount, kind, payment_status, payment_provider, payment_ref, anonymous, public_name, show_amount
+         FROM project_pledges
+         WHERE gewerk_id = $1 AND guest_id = $2 AND idempotency_key = $3
+         LIMIT 1`,
+        [opts.gewerkId, opts.guestId, idempotencyKey],
+      );
+      const existing = existingRes.rows[0];
+      if (existing) {
+        await client.query("ROLLBACK");
+        return {
+          id: existing.id as string,
+          amount: money(existing.amount),
+          kind: existing.kind as "partial" | "full",
+          paymentStatus: existing.payment_status as string,
+          paymentProvider: (existing.payment_provider as string | null) ?? null,
+          paymentRef: (existing.payment_ref as string | null) ?? null,
+          anonymous: existing.anonymous !== false,
+          publicName: (existing.public_name as string) ?? "",
+          showAmount: Boolean(existing.show_amount),
+          idempotentReplay: true,
+        };
+      }
+    }
+    if (gewerk.rows[0].locked) throw httpError(409, "This trade is locked by the host");
     const raisedRes = await client.query(
       `SELECT COALESCE(SUM(amount), 0) AS raised FROM project_pledges
        WHERE gewerk_id = $1 AND payment_status <> 'void'`,
@@ -531,10 +564,10 @@ export async function placeGewerkPledge(opts: {
     const publicName = named ? cleaned.name || fallbackName : "";
     const showAmount = named && opts.showAmount === true;
     const inserted = await client.query(
-      `INSERT INTO project_pledges (gewerk_id, guest_id, amount, kind, payment_status, anonymous, public_name, show_amount)
-       VALUES ($1, $2, $3, $4, 'recorded', $5, $6, $7)
+      `INSERT INTO project_pledges (gewerk_id, guest_id, amount, kind, payment_status, anonymous, public_name, show_amount, idempotency_key)
+       VALUES ($1, $2, $3, $4, 'recorded', $5, $6, $7, $8)
        RETURNING id, amount, kind, payment_status, payment_provider, payment_ref, anonymous, public_name, show_amount`,
-      [opts.gewerkId, opts.guestId, amount, kind, !named, publicName, showAmount],
+      [opts.gewerkId, opts.guestId, amount, kind, !named, publicName, showAmount, idempotencyKey],
     );
     await client.query("COMMIT");
     const row = inserted.rows[0];
@@ -548,6 +581,7 @@ export async function placeGewerkPledge(opts: {
       anonymous: row.anonymous !== false,
       publicName: (row.public_name as string) ?? "",
       showAmount: Boolean(row.show_amount),
+      idempotentReplay: false,
     };
   } catch (e) {
     try {
