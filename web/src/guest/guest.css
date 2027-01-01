@@ -1458,3 +1458,114 @@ html[lang="th"] :is(.g-join-title, .g-title, .g-card h2) { line-height: 1.35; le
   font-variant-numeric: tabular-nums;
   color: var(--accent, #f7a410);
 }
+
+/* —— Typ B Gewerk supporters list & fully-funded lock state —— */
+.g-gewerk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.g-gewerke button.is-funded {
+  border-color: color-mix(in srgb, var(--g-win, #34d399) 65%, transparent);
+  background: color-mix(in srgb, var(--g-win, #34d399) 8%, var(--card, #1e1e1e));
+}
+.g-progress.is-funded > span {
+  background: var(--g-win, #34d399);
+}
+.g-funded-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--g-win, #34d399);
+  color: var(--ink, #141414);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.g-sheet-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.g-gewerk-sheet-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 6px 0 10px;
+}
+.g-gewerk-remaining {
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+.g-gewerk-supporters {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--accent, #f7a410) 16%, transparent);
+}
+.g-gewerk-supporters-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted, #94a3b8);
+}
+.g-gewerk-supporters-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.g-supporter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--card-nested, #161e32);
+  border: 1px solid color-mix(in srgb, var(--accent, #f7a410) 22%, transparent);
+  font-size: 0.78rem;
+  color: var(--text-strong, #fff);
+}
+.g-supporter-pill.is-anon {
+  color: var(--muted, #94a3b8);
+  font-style: italic;
+}
+.g-supporter-pill strong {
+  color: var(--accent, #f7a410);
+  font-variant-numeric: tabular-nums;
+}
+.g-supporter-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted, #94a3b8);
+}
+.g-supporters-list li.is-anon .g-supporter-name {
+  color: var(--muted, #94a3b8);
+  font-style: italic;
+}
+.g-funded-lock {
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--g-win, #34d399) 16%, var(--card-nested, #161e32));
+  border: 1.5px solid var(--g-win, #34d399);
+  color: var(--text-strong, #fff);
+  padding: 10px 12px;
+}
+.g-pledge-disabled:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

@@ -7,7 +7,13 @@ import { formatAmount, parseCurrency } from "../lib/money";
 import { useLive } from "../lib/useLive";
 import { plural, t } from "../i18n";
 import { seedText } from "../lib/projectCopy";
-import { nextOpenTrade, quickPledgeChips, tradeProgress } from "../lib/projectLogic";
+import {
+  isGewerkPledgeLocked,
+  nextOpenTrade,
+  quickPledgeChips,
+  resolveGewerkSupporters,
+  tradeProgress,
+} from "../lib/projectLogic";
 import { GuestHeader } from "../guest/GuestHeader";
 import { GuestMenu } from "../guest/GuestMenu";
 import { BrandFooter } from "../components/BrandFooter";
@@ -93,14 +99,16 @@ export function ProjectsPage() {
   const project = live.projects?.[0];
   const ccy = parseCurrency(live.event.currency);
   const gewerk = project?.gewerke.find((g) => g.id === openId) ?? null;
+  const gewerkLocked = gewerk ? isGewerkPledgeLocked(gewerk) : false;
+  const gewerkSupporters = gewerk ? resolveGewerkSupporters(gewerk, t("project.supporterAnonymous")) : [];
   const next = project ? nextOpenTrade(project.gewerke) : null;
-  const chips = gewerk ? quickPledgeChips(gewerk.remaining, ccy) : [];
+  const chips = gewerk && !gewerkLocked ? quickPledgeChips(gewerk.remaining, ccy) : [];
   const parsedAmount = Number(String(amount).replace(/,/g, ""));
   const hasValidAmount = amount.trim().length > 0 && Number.isFinite(parsedAmount) && parsedAmount > 0;
   const isCompleteSelected = Boolean(gewerk && hasValidAmount && Math.abs(parsedAmount - gewerk.remaining) < 0.005);
 
   async function pledge(mode: "full" | "partial", raw?: number) {
-    if (!gewerk) return;
+    if (!gewerk || isGewerkPledgeLocked(gewerk)) return;
     setBusy(true);
     setFormError(null);
     setNote(null);
@@ -145,7 +153,7 @@ export function ProjectsPage() {
   function onPartial(e: FormEvent) {
     e.preventDefault();
     const n = Number(String(amount).replace(/,/g, ""));
-    if (!gewerk) return;
+    if (!gewerk || isGewerkPledgeLocked(gewerk)) return;
     if (!(n > 0) || n > gewerk.remaining + 0.001) {
       setFormError(t("project.tooMuch", { amount: formatAmount(gewerk.remaining, ccy) }));
       return;
@@ -268,7 +276,12 @@ export function ProjectsPage() {
         <div className="g-sheet-back" role="presentation" onClick={() => setOpenId(null)}>
           <form className="g-sheet" onClick={(e) => e.stopPropagation()} onSubmit={onPartial}>
             <div className="g-sheet-bar">
-              <h2>{seedText(gewerk.copyKey, "title", gewerk.title)}</h2>
+              <div className="g-sheet-title-wrap">
+                <h2>{seedText(gewerk.copyKey, "title", gewerk.title)}</h2>
+                {gewerkLocked && (
+                  <span className="g-funded-badge" role="status">✓ {t("project.fullyFunded")}</span>
+                )}
+              </div>
               <button type="button" className="g-sheet-x" aria-label={t("install.dismiss")} onClick={() => setOpenId(null)}>×</button>
             </div>
             <PhotoFrame src={gewerk.photoUrl} alt={seedText(gewerk.copyKey, "title", gewerk.title)} pending={t("project.tradePhotoPending")} />
@@ -277,35 +290,51 @@ export function ProjectsPage() {
             <p className="g-visit">{t("project.visitShort")}</p>
             <p className="g-price-label">{t("project.target")}</p>
             <p className="g-project-figure">{formatAmount(gewerk.target, ccy)}</p>
-            <div className="g-progress" aria-hidden="true"><span style={{ width: `${gewerk.percent}%` }} /></div>
-            <p>
-              {formatAmount(gewerk.raised, ccy)} {t("project.of", { amount: formatAmount(gewerk.target, ccy) })}
-              {" · "}
-              {plural("project.oneDonor", "project.donors", gewerk.donorCount)}
+            <div className={`g-progress${gewerkLocked ? " is-funded" : ""}`} aria-hidden="true">
+              <span style={{ width: `${gewerk.percent}%` }} />
+            </div>
+            <p className="g-gewerk-sheet-stats">
+              <span>
+                {formatAmount(gewerk.raised, ccy)} {t("project.of", { amount: formatAmount(gewerk.target, ccy) })}
+                {" · "}
+                {plural("project.oneDonor", "project.donors", gewerk.donorCount)}
+              </span>
+              {!gewerkLocked && (
+                <strong className="g-gewerk-remaining">
+                  {t("project.remaining", { amount: formatAmount(gewerk.remaining, ccy) })}
+                </strong>
+              )}
             </p>
             {mine[gewerk.id] ? <p className="g-yours-pledge">{t("project.yours", { amount: formatAmount(mine[gewerk.id], ccy) })}</p> : null}
-            {(gewerk.donors.length > 0 || (gewerk.anonymousGifts ?? 0) > 0) && (
-              <div className="g-supported">
-                <p className="g-kicker">{t("donate.supported")}</p>
-                {gewerk.donors.length > 0 && (
-                  <ul>
-                    {gewerk.donors.map((d, i) => (
-                      <li key={`${d.name}-${i}`}>
-                        <span>{d.name}</span>
-                        {d.amount != null && <strong>{formatAmount(d.amount, ccy)}</strong>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {(gewerk.anonymousGifts ?? 0) > 0 && (
-                  <p className="g-muted">{plural("donate.anonGift", "donate.anonGifts", gewerk.anonymousGifts ?? 0)}</p>
-                )}
-              </div>
-            )}
-            {!token ? (
+            <div className="g-supported">
+              <p className="g-kicker">{t("project.supportersTitle")}</p>
+              {gewerkSupporters.length > 0 ? (
+                <ul className="g-supporters-list">
+                  {gewerkSupporters.map((s) => (
+                    <li key={s.id} className={s.anonymous ? "is-anon" : ""}>
+                      <span className="g-supporter-name">{s.label}</span>
+                      {s.amount != null && <strong className="g-supporter-amount">{formatAmount(s.amount, ccy)}</strong>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="g-muted g-small">{t("project.supportersEmpty")}</p>
+              )}
+            </div>
+            {gewerkLocked ? (
+              <>
+                <div className="g-funded g-funded-lock" role="status">
+                  <span className="g-funded-badge">✓ {t("project.fullyFunded")}</span>
+                  <span>{t("project.fundedAlready")}</span>
+                </div>
+                <div className="g-sheet-actions">
+                  <button type="button" className="g-primary g-pledge-disabled" disabled aria-disabled="true">
+                    {t("project.pledgesClosed")}
+                  </button>
+                </div>
+              </>
+            ) : !token ? (
               <p><Link className="g-primary" to={joinPathWithDeepLink(code, { gewerk: gewerk.id })}>{t("project.joinToGive")}</Link></p>
-            ) : gewerk.funded ? (
-              <p className="g-funded">{t("project.fundedAlready")}</p>
             ) : (
               <>
                 {chips.length > 0 && (
@@ -447,13 +476,17 @@ function ProjectView({
         {formatAmount(project.raised, ccy)} {t("project.of", { amount: formatAmount(project.target, ccy) })}
       </p>
       <ul className="g-gewerke">
-        {project.gewerke.map((g) => (
-          <li key={g.id}>
-            <button type="button" className={openId === g.id ? "is-open" : ""} onClick={() => onOpen(g.id)}>
-              <GewerkLine gewerk={g} ccy={ccy} mine={mine[g.id]} />
-            </button>
-          </li>
-        ))}
+        {project.gewerke.map((g) => {
+          const locked = isGewerkPledgeLocked(g);
+          const classes = [openId === g.id ? "is-open" : "", locked ? "is-funded" : ""].filter(Boolean).join(" ");
+          return (
+            <li key={g.id}>
+              <button type="button" className={classes} onClick={() => onOpen(g.id)}>
+                <GewerkLine gewerk={g} ccy={ccy} mine={mine[g.id]} />
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </>
   );
@@ -508,18 +541,47 @@ function PhotoFrame({ src, alt, pending }: { src: string | null; alt: string; pe
 }
 
 function GewerkLine({ gewerk, ccy, mine }: { gewerk: Gewerk; ccy: ReturnType<typeof parseCurrency>; mine?: number }) {
+  const locked = isGewerkPledgeLocked(gewerk);
+  const supporters = resolveGewerkSupporters(gewerk, t("project.supporterAnonymous"));
+  const preview = supporters.slice(0, 3);
+  const extraCount = Math.max(0, supporters.length - preview.length);
   return (
     <>
-      <span className="g-gewerk-name">
-        {seedText(gewerk.copyKey, "title", gewerk.title)}
-        {gewerk.placeholder && <em>{t("project.placeholder")}</em>}
+      <span className="g-gewerk-head">
+        <span className="g-gewerk-name">
+          {seedText(gewerk.copyKey, "title", gewerk.title)}
+          {gewerk.placeholder && <em>{t("project.placeholder")}</em>}
+        </span>
+        {locked && <span className="g-funded-badge">✓ {t("project.fullyFunded")}</span>}
       </span>
-      <span className="g-progress" aria-hidden="true"><span style={{ width: `${gewerk.percent}%` }} /></span>
+      <span className={`g-progress${locked ? " is-funded" : ""}`} aria-hidden="true">
+        <span style={{ width: `${gewerk.percent}%` }} />
+      </span>
       <span className="g-gewerk-meta">
         {formatAmount(gewerk.raised, ccy)} / {formatAmount(gewerk.target, ccy)}
-        {gewerk.funded ? ` · ${t("project.funded")}` : ` · ${t("project.remaining", { amount: formatAmount(gewerk.remaining, ccy) })}`}
+        {locked
+          ? ` · 100%`
+          : ` · ${t("project.remaining", { amount: formatAmount(gewerk.remaining, ccy) })}`}
         {mine ? ` · ${t("project.yours", { amount: formatAmount(mine, ccy) })}` : ""}
       </span>
+      {preview.length > 0 && (
+        <span className="g-gewerk-supporters" aria-label={t("project.supportersTitle")}>
+          <span className="g-gewerk-supporters-label">{t("project.supportersTitle")}:</span>
+          <span className="g-gewerk-supporters-chips">
+            {preview.map((s) => (
+              <span key={s.id} className={`g-supporter-pill${s.anonymous ? " is-anon" : ""}`}>
+                <span>{s.label}</span>
+                {s.amount != null && <strong>{formatAmount(s.amount, ccy)}</strong>}
+              </span>
+            ))}
+            {extraCount > 0 && (
+              <span className="g-supporter-more">
+                {t("project.supportersMore", { n: extraCount })}
+              </span>
+            )}
+          </span>
+        </span>
+      )}
     </>
   );
 }

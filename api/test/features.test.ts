@@ -10,6 +10,8 @@ import {
   shouldTriggerAntiSniping,
 } from "../src/auction.js";
 import { registerRestRoutes } from "../src/rest.js";
+import { registerProjectRoutes } from "../src/projectRoutes.js";
+import { presentSupporters, type GiftRow } from "../src/projects.js";
 import { resolveGuestJoinTarget, validateGuestJoinInput } from "../src/guestAuth.js";
 import { computeCombinedInvoiceTotals } from "../src/invoices.js";
 import { promptPayPayload } from "../src/promptpay.js";
@@ -460,7 +462,7 @@ describe("Typ A classic auction: anti-sniping, buy-now disabled, bid history & c
           },
         ],
       }),
-      requireHost: async () => ({ email: "host@example.org" }),
+      requireHost: async () => ({ id: "host-1", email: "host@example.org", role: "owner" as const }),
     });
     await app.ready();
 
@@ -636,6 +638,354 @@ describe("Typ A classic auction: anti-sniping, buy-now disabled, bid history & c
       }
       expect(Math.max(...storedBids.map((b) => b.amount))).toBe(1500);
       expect(extUpdates).toBe(1);
+    } finally {
+      poolQuerySpy.mockRestore();
+      poolConnectSpy.mockRestore();
+      await app.close();
+    }
+  });
+});
+
+describe("Typ B trade funding: supporters list formatting & hard cap concurrency (unit)", () => {
+  it("formats per-Gewerk supporters newest-first, hides amounts when show_amount is false, and never leaks anonymous PII/email/phone", () => {
+    const rows: GiftRow[] = [
+      {
+        id: "p-oldest",
+        gewerk_id: "g-1",
+        guest_id: "u-1",
+        amount: "2000.00",
+        guest_name: "Anna Secret",
+        anonymous: true,
+        public_name: "Anna Secret",
+        show_amount: false,
+        recognition_hidden: false,
+        created_at: "2027-01-01T18:00:00.000Z",
+      },
+      {
+        id: "p-middle",
+        gewerk_id: "g-1",
+        guest_id: "u-2",
+        amount: "3500.00",
+        guest_name: "Ben Weber",
+        anonymous: false,
+        public_name: "Familie Weber",
+        show_amount: false,
+        recognition_hidden: false,
+        created_at: "2027-01-01T18:05:00.000Z",
+      },
+      {
+        id: "p-email-leak",
+        gewerk_id: "g-1",
+        guest_id: "u-3",
+        amount: "1500.00",
+        guest_name: "leak@example.org",
+        anonymous: false,
+        public_name: "leak@example.org",
+        show_amount: true,
+        recognition_hidden: false,
+        created_at: "2027-01-01T18:07:00.000Z",
+      },
+      {
+        id: "p-phone-leak",
+        gewerk_id: "g-1",
+        guest_id: "u-4",
+        amount: "1000.00",
+        guest_name: "+66812345678",
+        anonymous: false,
+        public_name: "+66812345678",
+        show_amount: true,
+        recognition_hidden: false,
+        created_at: "2027-01-01T18:08:00.000Z",
+      },
+      {
+        id: "p-newest",
+        gewerk_id: "g-1",
+        guest_id: "u-5",
+        amount: "5000.00",
+        guest_name: "Clara Berger",
+        anonymous: false,
+        public_name: "Clara Berger",
+        show_amount: true,
+        recognition_hidden: false,
+        created_at: "2027-01-01T18:10:00.000Z",
+      },
+    ];
+
+    const supporters = presentSupporters(rows, true);
+    expect(supporters).toEqual([
+      {
+        id: "p-newest",
+        name: "Clara Berger",
+        amount: 5000,
+        anonymous: false,
+        createdAt: "2027-01-01T18:10:00.000Z",
+      },
+      {
+        id: "p-phone-leak",
+        name: "A guest",
+        amount: null,
+        anonymous: true,
+        createdAt: "2027-01-01T18:08:00.000Z",
+      },
+      {
+        id: "p-email-leak",
+        name: "A guest",
+        amount: null,
+        anonymous: true,
+        createdAt: "2027-01-01T18:07:00.000Z",
+      },
+      {
+        id: "p-middle",
+        name: "Familie Weber",
+        amount: null,
+        anonymous: false,
+        createdAt: "2027-01-01T18:05:00.000Z",
+      },
+      {
+        id: "p-oldest",
+        name: "A guest",
+        amount: null,
+        anonymous: true,
+        createdAt: "2027-01-01T18:00:00.000Z",
+      },
+    ]);
+    const serialized = JSON.stringify(supporters);
+    expect(serialized).not.toContain("Anna Secret");
+    expect(serialized).not.toContain("leak@example.org");
+    expect(serialized).not.toContain("+66812345678");
+
+    // When donor_recognition is disabled on the event, every supporter becomes anonymous.
+    const allHidden = presentSupporters(rows, false);
+    expect(allHidden.every((s) => s.anonymous && s.name === "A guest" && s.amount === null)).toBe(true);
+  });
+
+  it("enforces hard cap atomically under concurrent Promise.all pledges (FOR UPDATE), locks at 100%, and rejects subsequent pledges with 409", async () => {
+    const eventId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const gewerkId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const targetAmount = 10_000;
+
+    const guests = new Map(
+      Array.from({ length: 6 }, (_, i) => [
+        `ptok-${i}`,
+        {
+          id: `10000000-0000-4000-8000-00000000000${i + 1}`,
+          event_id: eventId,
+          name: `Guest ${i + 1}`,
+          token: `ptok-${i}`,
+        },
+      ]),
+    );
+
+    const storedPledges: Array<{
+      id: string;
+      gewerk_id: string;
+      guest_id: string;
+      amount: number;
+      kind: "partial" | "full";
+      payment_status: string;
+      anonymous: boolean;
+      public_name: string;
+      show_amount: boolean;
+      created_at: Date;
+    }> = [];
+
+    let lockChain = Promise.resolve();
+    const acquireLock = async () => {
+      let release!: () => void;
+      const next = new Promise<void>((r) => {
+        release = r;
+      });
+      const prev = lockChain;
+      lockChain = lockChain.then(() => next);
+      await prev;
+      return release;
+    };
+
+    const app = Fastify({ logger: false });
+    registerProjectRoutes(app, {
+      codeOf: (raw) => raw.trim().toLowerCase(),
+      getEventByCode: async (code) => (code === "gala26" ? { id: eventId, code: "gala26" } : undefined),
+      buildLivePayload: async () => {
+        const raised = storedPledges.reduce((sum, p) => sum + p.amount, 0);
+        const remaining = Math.max(0, targetAmount - raised);
+        return {
+          projects: [
+            {
+              id: "proj-1",
+              title: "Schulgebäude",
+              copyKey: "school",
+              target: targetAmount,
+              raised,
+              remaining,
+              percent: Math.min(100, Math.round((raised / targetAmount) * 1000) / 10),
+              funded: remaining <= 0,
+              gewerke: [
+                {
+                  id: gewerkId,
+                  title: "Dach",
+                  copyKey: "roof",
+                  target: targetAmount,
+                  raised,
+                  remaining,
+                  percent: Math.min(100, Math.round((raised / targetAmount) * 1000) / 10),
+                  funded: remaining <= 0,
+                  supporters: presentSupporters(
+                    storedPledges.map((p) => ({
+                      id: p.id,
+                      gewerk_id: p.gewerk_id,
+                      guest_id: p.guest_id,
+                      amount: String(p.amount),
+                      guest_name: [...guests.values()].find((g) => g.id === p.guest_id)?.name ?? "Guest",
+                      anonymous: p.anonymous,
+                      public_name: p.public_name,
+                      show_amount: p.show_amount,
+                      recognition_hidden: false,
+                      created_at: p.created_at,
+                    })),
+                    true,
+                  ),
+                },
+              ],
+            },
+          ],
+        };
+      },
+      requireHost: async () => ({ id: "host-1", email: "host@example.org", role: "owner" as const }),
+    });
+    await app.ready();
+
+    const poolQuerySpy = vi.spyOn(pool, "query").mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (typeof sql === "string" && sql.includes("FROM guests WHERE token = $1")) {
+        const g = guests.get(String(params?.[0] ?? ""));
+        return { rows: g ? [g] : [] };
+      }
+      return { rows: [] };
+    }) as unknown as typeof pool.query);
+
+    let forUpdateCalls = 0;
+    const poolConnectSpy = vi.spyOn(pool, "connect").mockImplementation((async () => {
+      let release: (() => void) | null = null;
+      let staged: (typeof storedPledges)[number] | null = null;
+      return {
+        query: async (sql: string, params?: unknown[]) => {
+          const s = sql.trim();
+          if (s === "BEGIN") {
+            release = await acquireLock();
+            return { rows: [] };
+          }
+          if (s === "COMMIT") {
+            if (staged) storedPledges.push(staged);
+            staged = null;
+            release?.();
+            release = null;
+            return { rows: [] };
+          }
+          if (s === "ROLLBACK") {
+            staged = null;
+            release?.();
+            release = null;
+            return { rows: [] };
+          }
+          if (s.includes("FROM gewerke g") && s.includes("FOR UPDATE")) {
+            forUpdateCalls += 1;
+            return { rows: [{ id: gewerkId, target_amount: String(targetAmount) }] };
+          }
+          if (s.includes("COALESCE(SUM(amount), 0) AS raised FROM project_pledges")) {
+            const sum = storedPledges.reduce((acc, p) => acc + p.amount, 0);
+            return { rows: [{ raised: String(sum) }] };
+          }
+          if (s.startsWith("INSERT INTO project_pledges")) {
+            staged = {
+              id: `pl-${storedPledges.length + 1}`,
+              gewerk_id: String(params?.[0]),
+              guest_id: String(params?.[1]),
+              amount: Number(params?.[2]),
+              kind: params?.[3] as "partial" | "full",
+              payment_status: "recorded",
+              anonymous: Boolean(params?.[4]),
+              public_name: String(params?.[5] ?? ""),
+              show_amount: Boolean(params?.[6]),
+              created_at: new Date(Date.now() + storedPledges.length * 1000),
+            };
+            return {
+              rows: [
+                {
+                  ...staged,
+                  amount: String(staged.amount),
+                  payment_provider: null,
+                  payment_ref: null,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        },
+        release: () => {
+          release?.();
+          release = null;
+        },
+      };
+    }) as unknown as typeof pool.connect);
+
+    try {
+      // Seed 7,000 -> 3,000 remaining
+      const first = await app.inject({
+        method: "POST",
+        url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+        headers: { "x-guest-token": "ptok-0" },
+        payload: { mode: "partial", amount: 7_000, namedPublicly: true, publicName: "First Donor", showAmount: true },
+      });
+      expect(first.statusCode).toBe(200);
+
+      // Concurrent Promise.all near 100%: five guests try 2,000 each against 3,000 remaining.
+      // Only 1 succeeds (9,000 raised, 1,000 remaining); the other 4 fail with 400 (> remaining).
+      const racePartial = await Promise.all(
+        [1, 2, 3, 4, 5].map((i) =>
+          app.inject({
+            method: "POST",
+            url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+            headers: { "x-guest-token": `ptok-${i}` },
+            payload: { mode: "partial", amount: 2_000, namedPublicly: false },
+          }),
+        ),
+      );
+      expect(racePartial.filter((r) => r.statusCode === 200)).toHaveLength(1);
+      expect(racePartial.filter((r) => r.statusCode === 400)).toHaveLength(4);
+      expect(storedPledges.reduce((s, p) => s + p.amount, 0)).toBe(9_000);
+
+      // Concurrent Promise.all exact completion: four guests race to fund the last 1,000.
+      // Exactly 1 wins and locks funded: true; the other 3 fail with 409.
+      const raceCap = await Promise.all(
+        [1, 2, 3, 4].map((i) =>
+          app.inject({
+            method: "POST",
+            url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+            headers: { "x-guest-token": `ptok-${i}` },
+            payload: { mode: "partial", amount: 1_000, namedPublicly: true, publicName: `Finisher ${i}`, showAmount: true },
+          }),
+        ),
+      );
+      const capWinners = raceCap.filter((r) => r.statusCode === 200);
+      const capRejected = raceCap.filter((r) => r.statusCode === 409);
+      expect(capWinners).toHaveLength(1);
+      expect(capRejected).toHaveLength(3);
+      expect(storedPledges.reduce((s, p) => s + p.amount, 0)).toBe(10_000);
+      expect(capWinners[0].json().live.projects[0].gewerke[0]).toMatchObject({
+        raised: 10_000,
+        remaining: 0,
+        percent: 100,
+        funded: true,
+      });
+
+      // Subsequent pledge after 100% funded is rejected with 409.
+      const afterCap = await app.inject({
+        method: "POST",
+        url: `/api/events/gala26/gewerke/${gewerkId}/pledges`,
+        headers: { "x-guest-token": "ptok-0" },
+        payload: { mode: "full" },
+      });
+      expect(afterCap.statusCode).toBe(409);
+      expect(forUpdateCalls).toBeGreaterThanOrEqual(11);
     } finally {
       poolQuerySpy.mockRestore();
       poolConnectSpy.mockRestore();

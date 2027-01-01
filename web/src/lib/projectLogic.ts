@@ -70,3 +70,61 @@ export function nextOpenTrade<T extends { remaining: number; percent: number }>(
   if (!open.length) return null;
   return [...open].sort((a, b) => b.percent - a.percent || a.remaining - b.remaining)[0];
 }
+
+export type GewerkSupporterView = {
+  id: string;
+  name: string;
+  amount: number | null;
+  anonymous: boolean;
+  createdAt?: string;
+};
+
+export type ResolvedSupporter = {
+  id: string;
+  label: string;
+  amount: number | null;
+  anonymous: boolean;
+  createdAt?: string;
+};
+
+/**
+ * Resolves a Gewerk's supporters list (preferring the ordered `supporters` array from the API,
+ * falling back to legacy `donors` + `anonymousGifts` for older payloads).
+ * Anonymous entries always render with the localized `anonymousLabel`.
+ */
+export function resolveGewerkSupporters(
+  gewerk: {
+    supporters?: GewerkSupporterView[];
+    donors?: Array<{ name: string; amount: number | null }>;
+    anonymousGifts?: number;
+  },
+  anonymousLabel: string,
+): ResolvedSupporter[] {
+  if (Array.isArray(gewerk.supporters)) {
+    return gewerk.supporters.map((s) => {
+      const cleanName = s.name.trim();
+      const anonymous = Boolean(s.anonymous) || !cleanName;
+      return {
+        id: s.id,
+        label: anonymous ? anonymousLabel : cleanName,
+        amount: s.amount,
+        anonymous,
+        createdAt: s.createdAt,
+      };
+    });
+  }
+  const list: ResolvedSupporter[] = [];
+  for (let i = 0; i < (gewerk.donors?.length ?? 0); i++) {
+    const d = gewerk.donors![i];
+    list.push({ id: `donor-${i}`, label: d.name, amount: d.amount, anonymous: false });
+  }
+  for (let i = 0; i < (gewerk.anonymousGifts ?? 0); i++) {
+    list.push({ id: `anon-${i}`, label: anonymousLabel, amount: null, anonymous: true });
+  }
+  return list;
+}
+
+/** True when a Gewerk has reached 100% funding and pledge controls must be locked/disabled. */
+export function isGewerkPledgeLocked(gewerk: { funded: boolean; remaining: number }): boolean {
+  return Boolean(gewerk.funded) || gewerk.remaining <= 0;
+}

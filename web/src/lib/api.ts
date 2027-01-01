@@ -168,6 +168,13 @@ export function clearGuestToken(code: string) {
 }
 
 export type GewerkDonor = { name: string; amount: number | null };
+export type GewerkSupporter = {
+  id: string;
+  name: string;
+  amount: number | null;
+  anonymous: boolean;
+  createdAt: string;
+};
 export type Gewerk = {
   id: string;
   title: string;
@@ -184,6 +191,7 @@ export type Gewerk = {
   donorCount: number;
   donors: GewerkDonor[];
   anonymousGifts?: number;
+  supporters?: GewerkSupporter[];
 };
 export type Project = {
   id: string;
